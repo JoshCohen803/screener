@@ -869,7 +869,10 @@ async function openUpdates() {
   modal('Updates', `<div class="kv"><span>Installed</span><span><b>${esc(st.version)}</b></span><span>Source</span><span class="mono small">${esc(st.source ? 'github.com/' + st.source : '(none)')}</span></div>
     ${last}
     <p class="small muted" style="margin:10px 0">Screener only contacts GitHub when you click Check. Updating keeps all settings, SIP accounts, call history, directory and logs. Screener restarts during an update (about 30 seconds) and cuts off any calls.</p>
-    ${st.saved.length ? `<div class="section-t">Saved on this PC (no download needed)</div>${st.saved.map(v => `<div style="display:flex;gap:8px;align-items:center;margin:4px 0"><span>${esc(v)}</span><button class="btn sm" data-restore="${esc(v)}">Go back to ${esc(v)}</button></div>`).join('')}` : ''}
+    <div class="section-t">Go back</div>
+    ${st.saved.length ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 6px"><button class="btn primary" data-restore="${esc(st.saved[0])}">Go back to ${esc(st.saved[0])} (previous version)</button><span class="small muted">Saved on this PC, no download needed.</span></div>
+      ${st.saved.slice(1).map(v => `<div style="display:flex;gap:8px;align-items:center;margin:4px 0"><span class="small">Also saved: ${esc(v)}</span><button class="btn sm" data-restore="${esc(v)}">Go back to ${esc(v)}</button></div>`).join('')}`
+      : '<p class="small muted" style="margin:4px 0">No earlier version is saved on this PC yet (one is saved each time you update). Older versions from Check for updates can also be installed with "Go back to this".</p>'}
     <div style="margin-top:12px"><button class="btn primary" id="up-check">Check for updates</button></div>
     <div id="up-list"></div><div class="err-text" id="up-err"></div>`, null, true);
   const run = async (action, version) => {
