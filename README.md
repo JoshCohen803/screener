@@ -21,8 +21,9 @@ directory and logs are kept. Screener only contacts GitHub when you click Check.
 
 ## Building
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a `vX.Y.Z` tag is
-pushed; the tag must match `Version` in `paths.go`. The build downloads the official FreeSWITCH
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): when `main` holds a
+`Version` (in `paths.go`) that has no release yet, it builds and publishes release `vX.Y.Z`
+with the notes from `build/notes/X.Y.Z.md`. The build downloads the official FreeSWITCH
 1.10.12 MSI (checked by SHA-256), takes only the files Screener needs, and checks every engine
 file is 64-bit with all its imports present (`build/pecheck.py`).
 

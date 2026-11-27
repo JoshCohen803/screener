@@ -1,27 +1,48 @@
 name: Release
+# Publishes a release whenever main holds a version (Version in paths.go) that has no release yet.
+# To release: bump Version, add build/notes/X.Y.Z.md, push to main.
 on:
   push:
-    tags: ['v*.*.*']
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(grep -o 'Version = "[^"]*"' paths.go | cut -d'"' -f2)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" > /dev/null 2>&1; then
+            echo "v$V is already released; nothing to do."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-go@v5
+        if: steps.v.outputs.new == 'true'
         with:
           go-version-file: go.mod
       - name: Build tools
+        if: steps.v.outputs.new == 'true'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q nsis msitools
           pip install --user --break-system-packages pefile==2024.8.26 cabarchive==0.2.5
-      - name: Tag matches the version in the code
-        run: test "v$(grep -o 'Version = "[^"]*"' paths.go | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
       - name: Tests
+        if: steps.v.outputs.new == 'true'
         run: go test ./...
       - name: FreeSWITCH 1.10.12 (official Windows build, checked)
+        if: steps.v.outputs.new == 'true'
         run: |
           curl -fsSL -o "$RUNNER_TEMP/fs.msi" https://files.freeswitch.org/windows/installer/x64/FreeSWITCH-1.10.12-Release-x64.msi
           echo "21d008504238d675a685ccd6aef35a81396f308ddc1e587168f48c6bb1d1ff45  $RUNNER_TEMP/fs.msi" | sha256sum -c -
@@ -29,8 +50,11 @@ jobs:
           echo "MSI=$RUNNER_TEMP/fs.msi" >> "$GITHUB_ENV"
           echo "FSX=$(dirname "$(find "$RUNNER_TEMP/fsx" -name FreeSwitchConsole.exe | head -1)")" >> "$GITHUB_ENV"
       - name: Build
+        if: steps.v.outputs.new == 'true'
         run: UPDATE_REPO="$GITHUB_REPOSITORY" sh build/build.sh
       - name: Publish release
+        if: steps.v.outputs.new == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.version }}
         run: sh build/release-assets.sh
