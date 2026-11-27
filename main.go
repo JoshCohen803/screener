@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -45,6 +46,13 @@ func main() {
 		phonesOn()
 	case "version":
 		fmt.Println(appTitle, Version)
+	case "apply-update":
+		// Screener.exe apply-update <install dir> <package dir> <service pid> <screen port>
+		if len(os.Args) == 6 {
+			pid, _ := strconv.Atoi(os.Args[4])
+			port, _ := strconv.Atoi(os.Args[5])
+			applyUpdate(os.Args[2], os.Args[3], pid, port)
+		}
 	default:
 		fmt.Println("usage: Screener [service|console|open|phones-off|phones-on|version]")
 	}

@@ -18,6 +18,7 @@ type App struct {
 	log      *Logger
 	engine   *Engine
 	web      *Web
+	updater  *Updater
 
 	srvMu  sync.Mutex
 	srv    *http.Server
@@ -44,6 +45,7 @@ func NewApp(echo bool) (*App, error) {
 	}
 	a := &App{paths: p, settings: st, log: lg, stopCh: make(chan struct{}), done: make(chan struct{})}
 	a.engine = NewEngine(p, st, lg)
+	a.updater = NewUpdater(p, lg)
 	a.web = NewWeb(a)
 	return a, nil
 }

@@ -78,6 +78,7 @@ func NewWeb(a *App) *Web {
 	w.mux.HandleFunc("/api/history", w.screen(w.hHistory))
 	w.mux.HandleFunc("/api/directory", w.screen(w.hDirectory))
 	w.mux.HandleFunc("/api/admin/testcalls", w.admin(w.hTestCalls))
+	w.mux.HandleFunc("/api/admin/updates", w.admin(w.hUpdates))
 	w.mux.HandleFunc("/api/admin/linetest", w.admin(w.hLineTest))
 	w.mux.HandleFunc("/api/admin/testrecordings", w.admin(w.hTestRecordings))
 	w.mux.HandleFunc("/api/admin/settings", w.admin(w.hSettings))
@@ -965,7 +966,7 @@ func (w *Web) hLocalStatus(rw http.ResponseWriter, r *http.Request) {
 	s := w.app.engine.Current()
 	writeJSON(rw, map[string]any{
 		"engineState": s.EngineState, "engineDetail": s.EngineDetail, "phonesOff": s.PhonesOff,
-		"activeCalls": w.app.engine.ActiveCalls(),
+		"activeCalls": w.app.engine.ActiveCalls(), "version": Version,
 	})
 }
 
@@ -1118,6 +1119,54 @@ func (w *Web) hTestCalls(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(rw, map[string]any{"ok": true, "started": n})
+}
+
+// hUpdates: GET status; POST {action: check | install | restore, version, cutCalls}.
+func (w *Web) hUpdates(rw http.ResponseWriter, r *http.Request) {
+	u := w.app.updater
+	if r.Method == http.MethodGet {
+		writeJSON(rw, u.Status())
+		return
+	}
+	var req struct {
+		Action   string `json:"action"`
+		Version  string `json:"version"`
+		CutCalls bool   `json:"cutCalls"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(rw, 400, "bad request")
+		return
+	}
+	switch req.Action {
+	case "check":
+		rels, err := u.Check()
+		if err != nil {
+			writeErr(rw, 502, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"releases": rels})
+		return
+	case "install", "restore":
+		if n := w.app.engine.ActiveCalls(); n > 0 && !req.CutCalls {
+			writeErr(rw, 409, fmt.Sprintf("%d call(s) are on the lines. Updating restarts Screener and cuts them off.", n))
+			return
+		}
+		w.app.log.User("%s started %s of Screener %s (now %s)", w.who(r), req.Action, req.Version, Version)
+		var err error
+		if req.Action == "install" {
+			err = u.Install(req.Version, os.Getpid())
+		} else {
+			err = u.Restore(req.Version, os.Getpid())
+		}
+		if err != nil {
+			w.app.log.Error("Update: %v", err)
+			writeErr(rw, 409, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]bool{"ok": true})
+		return
+	}
+	writeErr(rw, 400, "unknown action")
 }
 
 func (w *Web) hLineTest(rw http.ResponseWriter, r *http.Request) {
