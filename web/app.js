@@ -496,7 +496,8 @@ $('#tb-tools').onclick = () => {
       { label: 'Line test...', disabled: !admin, hint: need, run: () => openLineTest() },
       { label: 'Test calls...', disabled: !admin, hint: need, run: () => openTestCalls() },
       { label: 'Logins...', disabled: !admin, hint: need, run: () => openLogins() },
-      { label: 'Config/log files...', disabled: !admin, hint: need, run: () => openLogs() }
+      { label: 'Config/log files...', disabled: !admin, hint: need, run: () => openLogs() },
+      { label: 'Updates...', disabled: !admin, hint: need, run: () => openUpdates() }
     ] },
     admin ? { label: 'Disable Admin', run: () => $('#lockAdmin').click() } : { label: 'Enable Admin', run: () => openEnableAdmin() },
     '-',
@@ -861,6 +862,40 @@ async function openLineTest() {
     b.disabled = false; b.textContent = 'Run again';
   };
 }
+
+async function openUpdates() {
+  let st; try { st = await api('/api/admin/updates'); } catch (e) { toast(e.message, true); return; }
+  const last = st.last ? `<div class="note ${st.last.ok ? 'info' : 'lock'}">Last update (${esc(st.last.time)}): ${esc(st.last.message)}</div>` : '';
+  modal('Updates', `<div class="kv"><span>Installed</span><span><b>${esc(st.version)}</b></span><span>Source</span><span class="mono small">${esc(st.source ? 'github.com/' + st.source : '(none)')}</span></div>
+    ${last}
+    <p class="small muted" style="margin:10px 0">Screener only contacts GitHub when you click Check. Updating keeps all settings, SIP accounts, call history, directory and logs. Screener restarts during an update (about 30 seconds) and cuts off any calls.</p>
+    ${st.saved.length ? `<div class="section-t">Saved on this PC (no download needed)</div>${st.saved.map(v => `<div style="display:flex;gap:8px;align-items:center;margin:4px 0"><span>${esc(v)}</span><button class="btn sm" data-restore="${esc(v)}">Go back to ${esc(v)}</button></div>`).join('')}` : ''}
+    <div style="margin-top:12px"><button class="btn primary" id="up-check">Check for updates</button></div>
+    <div id="up-list"></div><div class="err-text" id="up-err"></div>`, null, true);
+  const run = async (action, version) => {
+    const calls = (S.snap && S.snap.lines || []).filter(l => l.state !== 'idle').length;
+    const verb = action === 'install' ? 'Install ' + version : 'Go back to ' + version;
+    if (!confirm(verb + '?' + (calls ? '\n\n' + calls + ' call(s) on the lines will be CUT OFF.' : '') + '\n\nScreener restarts for about 30 seconds.')) return;
+    $('#up-err').textContent = ''; $('#up-list').innerHTML = `<div class="note info">${esc(verb)}: downloading and checking... Don't close Screener.</div>`;
+    try {
+      await api('/api/admin/updates', { action, version, cutCalls: true });
+      $('#up-list').innerHTML = '<div class="note info">Checked. Screener is restarting with the new version. This screen reconnects by itself; you may need to unlock Admin again.</div>';
+    } catch (e) { $('#up-list').innerHTML = ''; $('#up-err').textContent = e.message; }
+  };
+  document.querySelectorAll('[data-restore]').forEach(b => b.onclick = () => run('restore', b.dataset.restore));
+  $('#up-check').onclick = async () => {
+    $('#up-err').textContent = ''; $('#up-list').innerHTML = '<div class="small muted">Checking GitHub...</div>';
+    try {
+      const r = await api('/api/admin/updates', { action: 'check' });
+      const rels = r.releases || [];
+      $('#up-list').innerHTML = rels.length ? `<div class="tablewrap" style="max-height:320px;margin-top:10px"><table><tbody>${rels.map((x, i) => `<tr><td><b>${esc(x.version)}</b>${x.prerelease ? ' <span class="small muted">(test)</span>' : ''}<div class="small muted">${esc(x.date)}</div></td>
+        <td class="small" style="white-space:pre-wrap">${esc((x.notes || '').slice(0, 600))}${x.why ? `<div class="muted">${esc(x.why)}</div>` : ''}</td>
+        <td class="nowrap">${x.installed ? '<span class="pill ok">Installed</span>' : x.usable ? `<button class="btn sm ${cmpV(x.version, st.version) > 0 ? 'primary' : ''}" data-inst="${i}">${cmpV(x.version, st.version) > 0 ? 'Install' : 'Go back to this'}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="small muted">No releases found.</div>';
+      document.querySelectorAll('[data-inst]').forEach(b => b.onclick = () => run('install', rels[+b.dataset.inst].version));
+    } catch (e) { $('#up-list').innerHTML = ''; $('#up-err').textContent = e.message; }
+  };
+}
+function cmpV(a, b) { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1; return 0; }
 
 /* ---------------- clock ---------------- */
 function tick() {
