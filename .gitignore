@@ -1,0 +1,5 @@
+build/out/
+build/stage/
+*.syso.bak
+/Screener
+/Screener.exe

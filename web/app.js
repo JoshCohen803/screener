@@ -1,0 +1,880 @@
+(function () {
+'use strict';
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+
+/* ---------------- state ---------------- */
+const PANELS = { lines: 'Lines', devices: 'Devices', details: 'Call Details', chat: 'Chat', log: 'Call Log', directory: 'Directory', clock: 'Clock' };
+const DEFAULT_LAYOUT = { zones: { L1: { tabs: ['lines'], active: 'lines' }, L2: { tabs: ['devices'], active: 'devices' }, R1: { tabs: ['details'], active: 'details' }, R2: { tabs: ['chat', 'log', 'directory', 'clock'], active: 'chat' } }, colL: 42, rowL: 64, rowR: 62, locked: false };
+const S = {
+  snap: null, offset: 0, session: null,
+  dev: store.get('ps-dev', 'handset'),
+  sel: 0, dropArmed: false, seenAlert: 0, firstSnap: true, chat: [], chatUnread: 0,
+  layout: fixLayout(store.get('ps-layout', null))
+};
+function fixLayout(l) {
+  if (!l || !l.zones) return JSON.parse(JSON.stringify(DEFAULT_LAYOUT));
+  const seen = new Set();
+  for (const z of ['L1', 'L2', 'R1', 'R2']) {
+    l.zones[z] = l.zones[z] || { tabs: [], active: null };
+    l.zones[z].tabs = l.zones[z].tabs.filter(p => PANELS[p] && !seen.has(p) && seen.add(p));
+  }
+  for (const p of Object.keys(PANELS)) if (!seen.has(p)) l.zones.R2.tabs.push(p);
+  return l;
+}
+const serverNow = () => Date.now() + S.offset;
+const devName = { handset: 'Handset', device1: 'Device 1' };
+
+/* ---------------- server calls ---------------- */
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-PS': '1' }, body: JSON.stringify(body) };
+  let r;
+  try { r = await fetch(path, opt); } catch (e) { throw new Error('Can\'t reach Screener.'); }
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (r.status === 401 && path.indexOf('/api/admin/') !== 0) { checkSession(); }
+  if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
+  return data;
+}
+async function act(path, body, okMsg) {
+  try { await api(path, body); if (okMsg) toast(okMsg); return true; } catch (e) { toast(e.message, true); return false; }
+}
+
+let tt;
+function toast(m, bad) {
+  const t = $('#toast'); t.textContent = m; t.hidden = false; t.style.background = bad ? 'var(--ban)' : ''; t.style.color = bad ? '#fff' : '';
+  clearTimeout(tt); tt = setTimeout(() => t.hidden = true, bad ? 5000 : 2600);
+}
+
+/* ---------------- session / login ---------------- */
+async function checkSession() {
+  try { S.session = await api('/api/session'); } catch (e) { setTimeout(checkSession, 3000); return; }
+  $('#adminPill').hidden = !S.session.admin;
+  if (!S.session.screenOK) { showLogin(); return; }
+  $('#loginHost').innerHTML = '';
+  connect();
+}
+function showLogin() {
+  const ss = S.session || {};
+  let role = store.get('ps-role', 'screener');
+  const draw = () => {
+    const need = role === 'host' ? ss.hostSet : ss.screenerSet;
+    $('#loginHost').innerHTML = `<div class="login"><form class="card" id="loginForm"><h1>Screener</h1>
+      <div class="roles">${['host', 'screener'].map(r => `<button type="button" class="btn" data-role="${r}" aria-pressed="${role === r}">${r === 'host' ? 'Host' : 'Screener'}</button>`).join('')}</div>
+      ${need ? '<div class="field"><label for="lpw">Password</label><input type="password" id="lpw" autocomplete="current-password" autofocus></div>' : ''}
+      <div class="err-text" id="lerr"></div><button class="btn primary">Sign in</button></form></div>`;
+    document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => { role = b.dataset.role; draw(); });
+    $('#loginForm').onsubmit = async e => {
+      e.preventDefault();
+      try { await api('/api/login', { kind: role, password: $('#lpw') ? $('#lpw').value : '' }); store.set('ps-role', role); checkSession(); } catch (err) { $('#lerr').textContent = err.message; }
+    };
+  };
+  draw();
+}
+
+/* ---------------- live updates ---------------- */
+let es = null, esTimer = null, lastMsg = 0;
+function connect() {
+  if (es) es.close();
+  api('/api/chat').then(list => { S.chat = list || []; PR.chat && PR.chat(); }).catch(() => {});
+  loadDir().then(() => renderPanels());
+  es = new EventSource('/api/events');
+  es.onmessage = ev => {
+    lastMsg = Date.now();
+    const snap = JSON.parse(ev.data);
+    S.offset = snap.now - Date.now();
+    S.snap = snap;
+    S.disconnected = false;
+    for (const a of snap.alerts || []) {
+      if (a.id > S.seenAlert) { if (!S.firstSnap) toast(a.text, true); S.seenAlert = a.id; }
+    }
+    S.firstSnap = false;
+    render();
+  };
+  es.addEventListener('chat', ev => { addChat(JSON.parse(ev.data), true); });
+  es.onerror = () => {
+    S.disconnected = true; renderBanners();
+    es.close();
+    clearTimeout(esTimer); esTimer = setTimeout(checkSession, 2000);
+  };
+}
+setInterval(() => { if (es && lastMsg && Date.now() - lastMsg > 45000) { S.disconnected = true; renderBanners(); connect(); } }, 10000);
+
+/* ---------------- rendering ---------------- */
+function fmt(ms) {
+  if (!ms) return '';
+  const s = Math.max(0, Math.floor((serverNow() - ms) / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
+}
+function stateText(l) {
+  if (l.state === 'idle') return l.notSetUp ? 'Not set up' : (l.closed ? 'Closed' : '');
+  return { ringing: 'Ringing', dialing: 'Dialing', held: 'Held', connected: 'Connected · ' + (devName[l.device] || '') }[l.state] || l.state;
+}
+function lineCls(l) {
+  if (l.state === 'connected') return l.device === 'device1' ? 'live' : 'hs';
+  if (l.state === 'ringing') return 'ring';
+  if (l.state === 'held') return 'hold';
+  if (l.state === 'dialing') return 'dialing';
+  return 'idle' + (l.notSetUp ? ' closed' : (l.closed ? ' uclosed' : ''));
+}
+const L = n => (S.snap && S.snap.lines || []).find(l => l.n === n);
+
+function render() {
+  renderToolbar();
+  renderBanners();
+  renderPanels();
+}
+function renderToolbar() {
+  const s = S.snap; if (!s) return;
+  const chip = $('#sipChip');
+  chip.textContent = s.sipSummary || 'SIP';
+  chip.classList.toggle('ok', !!s.sipOk);
+  chip.classList.toggle('bad', !s.sipOk && !s.phonesOff);
+  $('#adminPill').hidden = !(S.session && S.session.admin);
+}
+function renderBanners() {
+  const s = S.snap; const b = [];
+  if (S.disconnected) b.push(['err', 'Lost contact with Screener. Reconnecting...']);
+  if (s) {
+    if (s.phonesOff) b.push(['info', 'Phones off']);
+    else if (s.engineState !== 'running') b.push([s.engineState === 'starting' ? 'info' : 'warn', s.engineDetail || ('Phone system: ' + s.engineState)]);
+  }
+  $('#banners').innerHTML = b.map(([k, t]) => `<div class="banner ${k} wrap">${esc(t)}</div>`).join('');
+}
+
+/* ---- dock ---- */
+function zoneOf(p) { return Object.keys(S.layout.zones).find(z => S.layout.zones[z].tabs.includes(p)); }
+function saveLayout() { store.set('ps-layout', S.layout); }
+function applySplits() {
+  const d = $('#dock');
+  d.style.setProperty('--colL', S.layout.colL + '%');
+  d.style.setProperty('--rowL', S.layout.rowL + '%');
+  d.style.setProperty('--rowR', S.layout.rowR + '%');
+  d.classList.toggle('locked', !!S.layout.locked);
+}
+function renderDock() {
+  applySplits();
+  for (const [z, zs] of Object.entries(S.layout.zones)) {
+    const el = $('#z-' + z);
+    if (!zs.tabs.includes(zs.active)) zs.active = zs.tabs[0] || null;
+    el.innerHTML = `<div class="ztabs" role="tablist">${zs.tabs.map(p => `<div class="zt" role="tab" tabindex="0" data-ptab="${p}" aria-selected="${zs.active === p}"><span class="grip" aria-hidden="true">⋮⋮</span><span>${PANELS[p]}</span></div>`).join('')}</div>
+      <div class="zbody">${zs.active ? `<div class="pb" id="p-${zs.active}"></div>` : '<div class="zempty">Drag a panel tab here</div>'}</div>`;
+  }
+  document.querySelectorAll('[data-ptab]').forEach(t => {
+    t.addEventListener('pointerdown', e => startTabDrag(e, t.dataset.ptab));
+    t.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') activate(t.dataset.ptab); });
+  });
+  S.detailsKey = null;
+  renderPanels();
+}
+function activate(p) { S.layout.zones[zoneOf(p)].active = p; saveLayout(); renderDock(); }
+function renderPanels() {
+  for (const zs of Object.values(S.layout.zones)) if (zs.active && PR[zs.active]) PR[zs.active]();
+}
+function startTabDrag(e, p) {
+  const sx = e.clientX, sy = e.clientY; let ghost = null, over = null;
+  const move = ev => {
+    if (S.layout.locked) return;
+    if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 8) return;
+    if (!ghost) { ghost = document.createElement('div'); ghost.className = 'ghost'; ghost.textContent = 'Move ' + PANELS[p]; document.body.appendChild(ghost); }
+    ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px';
+    const z = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.zone');
+    document.querySelectorAll('.zone').forEach(x => x.classList.toggle('drop-target', x === z)); over = z;
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+    document.querySelectorAll('.zone').forEach(x => x.classList.remove('drop-target'));
+    if (!ghost) { activate(p); return; }
+    ghost.remove();
+    if (over) {
+      const to = over.id.slice(2), from = zoneOf(p);
+      if (to !== from) { S.layout.zones[from].tabs = S.layout.zones[from].tabs.filter(x => x !== p); S.layout.zones[to].tabs.push(p); }
+      S.layout.zones[to].active = p; saveLayout(); renderDock();
+    }
+  };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+}
+document.querySelectorAll('[data-split]').forEach(sp => sp.addEventListener('pointerdown', e => {
+  if (S.layout.locked) return;
+  e.preventDefault(); sp.classList.add('active'); const dock = $('#dock'); const key = sp.dataset.split;
+  const col = key === 'colL' ? null : sp.parentElement;
+  const move = ev => {
+    if (key === 'colL') { const r = dock.getBoundingClientRect(); S.layout.colL = Math.min(75, Math.max(22, (ev.clientX - r.left) / r.width * 100)); }
+    else { const r = col.getBoundingClientRect(); S.layout[key] = Math.min(85, Math.max(15, (ev.clientY - r.top) / r.height * 100)); }
+    applySplits();
+  };
+  const up = () => { sp.classList.remove('active'); saveLayout(); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+}));
+
+/* ---- panels ---- */
+const PR = {};
+PR.lines = () => {
+  const p = $('#p-lines'); if (!p || !S.snap) return;
+  const lines = S.snap.lines || [];
+  if (!lines.length) { p.innerHTML = '<div class="zempty">No lines</div>'; return; }
+  p.innerHTML = `<div class="lines">${lines.map(l => {
+    const mid = l.state === 'idle'
+      ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
+      : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span>`;
+    return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}">
+      <span class="n">${l.n}</span><span class="mid">${mid}</span>
+      <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(l.number)}</span></span>
+    </button>`;
+  }).join('')}</div>`;
+  p.querySelectorAll('[data-line]').forEach(b => {
+    b.onclick = () => clickLine(+b.dataset.line);
+    b.oncontextmenu = e => { e.preventDefault(); lineMenu(+b.dataset.line, e); };
+  });
+};
+const icoHs = '<svg viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg>';
+const icoBoard = '<svg viewBox="0 0 24 24"><path d="M6 3v18M12 3v18M18 3v18"/><rect x="4" y="13" width="4" height="3" rx=".5"/><rect x="10" y="6" width="4" height="3" rx=".5"/><rect x="16" y="10" width="4" height="3" rx=".5"/></svg>';
+PR.devices = () => {
+  const p = $('#p-devices'); if (!p || !S.snap) return;
+  p.innerHTML = `<div class="devices">${(S.snap.devices || []).map(d => {
+    const ons = (d.lines || []).map(n => L(n)).filter(Boolean);
+    const on = ons[0];
+    const busy = on ? (d.id === 'device1' ? 'busy-live' : 'busy-hs') : '';
+    const sub = on ? ons.map(o => 'Line ' + o.n + ': ' + esc(o.name || o.number)).join('<br>') : `<span class="dot ${d.ok ? 'ok' : ''}"></span>${esc(d.status)}`;
+    return `<button class="dv ${busy} ${S.dev === d.id ? 'selected' : ''}" data-dev="${d.id}" aria-pressed="${S.dev === d.id}">
+      <span class="ico">${d.id === 'handset' ? icoHs : icoBoard}</span>
+      <span class="body"><span class="t">${esc(d.name)}</span><span class="s">${sub}</span></span>
+      <span class="pick">${S.dev === d.id ? '● Active' : ''}</span></button>`;
+  }).join('')}</div>`;
+  p.querySelectorAll('[data-dev]').forEach(b => b.onclick = () => selectDev(b.dataset.dev));
+};
+PR.clock = () => {
+  const p = $('#p-clock'); if (!p) return;
+  if (!$('#bigclock')) p.innerHTML = '<div class="bigclock" id="bigclock">--:--:--</div>';
+  tick();
+};
+PR.details = () => {
+  const p = $('#p-details'); if (!p || !S.snap) return;
+  const l = L(S.sel);
+  const key = l ? [l.n, l.callStart, l.state, l.flag, l.note].join(':') : 'none';
+  if (S.detailsKey === key && p.firstChild) {
+    // Same call: refresh fields nobody is typing in.
+    for (const [id, k] of [['d-name', 'name'], ['d-point', 'point'], ['d-loc', 'location']]) {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el && !el.dataset.dirty) el.value = l[k] || '';
+    }
+    return;
+  }
+  S.detailsKey = key;
+  if (!l) { p.innerHTML = '<div class="zempty"></div>'; return; }
+  const ro = l.state === 'idle' ? 'disabled' : '';
+  p.innerHTML = `<div class="cd-head"><b>Call Details - Line ${l.n}</b><span class="callstart">${l.state === 'idle' ? '' : 'Call start ' + new Date(l.callStart).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) + ' · ' + esc(l.label)}</span></div>
+  ${l.state !== 'idle' && (l.flag || l.note || l.calls) ? `<div class="cd-flag">${flagTag(l.flag)} ${l.calls ? `<b>${ordinal(l.calls + 1)} call</b> from this number.` : ''} ${esc(l.note || '')}</div>` : ''}
+  <div class="details">
+    <div class="field span2"><label for="d-name">Name</label><input type="text" id="d-name" maxlength="80" value="${esc(l.name)}" ${ro}></div>
+    <div class="btns"><button class="btn" id="d-dial">Dial</button>${l.number && l.state !== 'idle' ? '<button class="btn" id="d-dir">Directory</button>' : ''}${l.notSetUp ? '' : `<button class="btn" id="d-open">${l.closed ? 'Open line' : 'Close line'}</button>`}</div>
+    <div class="field"><label for="d-loc">Location</label><input type="text" id="d-loc" maxlength="80" value="${esc(l.location)}" ${ro}></div>
+    <div class="field"><label for="d-num">Number</label><input type="text" id="d-num" class="mono" value="${esc(l.number)}" readonly></div>
+    <div class="field span2"><label for="d-point">Point</label><textarea id="d-point" rows="2" maxlength="400" ${ro}>${esc(l.point)}</textarea></div>
+  </div>`;
+  let timer;
+  const send = () => { clearTimeout(timer); timer = setTimeout(async () => {
+    const body = { n: l.n, name: $('#d-name').value, point: $('#d-point').value, location: $('#d-loc').value };
+    try { await api('/api/details', body); ['d-name', 'd-point', 'd-loc'].forEach(i => { const el = document.getElementById(i); if (el) delete el.dataset.dirty; }); } catch (e) { toast(e.message, true); }
+  }, 400); };
+  ['d-name', 'd-point', 'd-loc'].forEach(id => $('#' + id).addEventListener('input', e => { e.target.dataset.dirty = '1'; send(); }));
+  if ($('#d-dir')) $('#d-dir').onclick = () => openDirEntry(dirFor(l));
+  $('#d-dial').onclick = () => openMakeCall(l.state === 'idle' ? '' : l.number, l.state === 'idle' ? l.n : 0);
+  if ($('#d-open')) $('#d-open').onclick = () => setLineOpen(l.n, l.closed);
+};
+
+PR.chat = () => {
+  const p = $('#p-chat'); if (!p) return;
+  if (!$('#chatForm')) {
+    p.innerHTML = '<div class="chat"><div class="msgs" id="chatMsgs" aria-live="polite"></div><form id="chatForm"><input type="text" id="chatIn" maxlength="500" autocomplete="off" aria-label="Message"><button class="btn primary">Send</button></form></div>';
+    $('#chatForm').onsubmit = async e => {
+      e.preventDefault(); const i = $('#chatIn'); const t = i.value.trim(); if (!t) return;
+      i.value = ''; if (!(await act('/api/chat', { text: t }))) i.value = t;
+    };
+  }
+  const me = myName();
+  const box = $('#chatMsgs');
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  box.innerHTML = S.chat.map(m => `<div class="msg ${m.from === me ? 'me' : ''}"><span class="who">${esc(m.from)} · ${new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>${esc(m.text)}</div>`).join('');
+  if (atEnd || S.chatJump) box.scrollTop = box.scrollHeight;
+  S.chatJump = false;
+};
+function myName() {
+  const ss = S.session || {};
+  return ss.role === 'host' ? 'Host' : ss.role === 'screener' ? 'Screener' : ss.admin ? 'Admin' : 'Screen';
+}
+function addChat(m, live) {
+  if (S.chat.find(x => x.id === m.id)) return;
+  S.chat.push(m); if (S.chat.length > 300) S.chat.shift();
+  const z = zoneOf('chat');
+  const shown = z && S.layout.zones[z].active === 'chat';
+  if (live && m.from !== myName() && !shown) toast(m.from + ': ' + m.text);
+  S.chatJump = m.from === myName();
+  if (PR.chat) PR.chat();
+}
+
+PR.log = () => {
+  const p = $('#p-log'); if (!p) return;
+  if (!$('#logQ')) {
+    p.innerHTML = `<div class="plist"><div class="pbar"><input type="search" id="logQ" placeholder="Filter: name, place or number" aria-label="Filter call log"><button class="btn" id="logR">Refresh</button></div><div class="pbody" id="logBody"></div></div>`;
+    let t; $('#logQ').oninput = () => { clearTimeout(t); t = setTimeout(() => fetchLog(true), 250); };
+    $('#logR').onclick = () => fetchLog(true);
+  }
+  fetchLog(false);
+};
+async function fetchLog(force) {
+  const key = (S.snap && S.snap.lines || []).map(l => l.state === 'idle' ? '' : l.n + ':' + l.callStart).join(',');
+  if (!force && S.logKey === key && S.logRows) return drawLog();
+  S.logKey = key;
+  try { S.logRows = await api('/api/history?limit=300&q=' + encodeURIComponent(($('#logQ') || {}).value || '')); } catch (e) { S.logRows = []; }
+  drawLog();
+}
+function drawLog() {
+  const b = $('#logBody'); if (!b) return;
+  const rows = S.logRows || [];
+  b.innerHTML = rows.length ? `<table class="ptable"><tbody>${rows.map((r, i) => {
+    const d = S.dirMap && S.dirMap[numKey(r.number)];
+    return `<tr><td class="small muted nowrap">${esc(r.time.slice(5, 16))}</td><td><b>${esc(r.name || (d && d.name) || '')}</b>${flagTag(d && d.flag)}<div class="small muted">${esc(r.location)} · ${esc(r.direction === 'out' ? 'called out' : r.ended)}${r.seconds ? ' · ' + fmtSec(r.seconds) : ''}</div></td><td class="mono small nowrap">${esc(r.number)}</td><td class="nowrap"><button class="btn sm" data-cb="${i}">Call back</button> <button class="btn sm" data-fl="${i}" aria-label="Directory">★</button></td></tr>`;
+  }).join('')}</tbody></table>` : '<div class="zempty">No calls yet</div>';
+  b.querySelectorAll('[data-cb]').forEach(x => x.onclick = () => openMakeCall(rows[+x.dataset.cb].number));
+  b.querySelectorAll('[data-fl]').forEach(x => x.onclick = () => { const r = rows[+x.dataset.fl]; openDirEntry(S.dirMap && S.dirMap[numKey(r.number)] || { number: r.number, name: r.name, location: r.location }); });
+}
+function fmtSec(n) { return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0'); }
+PR.directory = () => {
+  const p = $('#p-directory'); if (!p) return;
+  if (!$('#dirQ')) {
+    p.innerHTML = `<div class="plist"><div class="pbar"><input type="search" id="dirQ" placeholder="Search directory" aria-label="Search directory"><button class="btn primary" id="dirAdd">Add</button></div><div class="pbody" id="dirBody"></div></div>`;
+    $('#dirQ').oninput = drawDir;
+    $('#dirAdd').onclick = () => openDirEntry({});
+    loadDir().then(drawDir);
+  }
+  drawDir();
+};
+function drawDir() {
+  const b = $('#dirBody'); if (!b) return;
+  const q = ($('#dirQ').value || '').toLowerCase().trim();
+  const rows = (S.dir || []).filter(d => !q || (d.name + ' ' + d.location + ' ' + d.number + ' ' + d.flag + ' ' + d.note).toLowerCase().includes(q));
+  b.innerHTML = rows.length ? `<table class="ptable"><tbody>${rows.map((d, i) => `<tr><td><b>${esc(d.name || '(no name)')}</b>${flagTag(d.flag)}${d.blocked ? '<span class="ftag f-Banned">BLOCKED</span>' : ''}<div class="small muted">${esc([d.location, d.note].filter(Boolean).join(' · '))}</div></td><td class="mono small nowrap">${esc(d.number)}</td><td class="nowrap"><button class="btn sm" data-dd="${i}">Dial</button> <button class="btn sm" data-de="${i}">Edit</button></td></tr>`).join('')}</tbody></table>` : `<div class="zempty">${q ? 'No match' : 'The directory is empty'}</div>`;
+  b.querySelectorAll('[data-dd]').forEach(x => x.onclick = () => openMakeCall(rows[+x.dataset.dd].number));
+  b.querySelectorAll('[data-de]').forEach(x => x.onclick = () => openDirEntry(rows[+x.dataset.de]));
+}
+
+/* ---------------- actions ---------------- */
+function selectDev(d) {
+  if (S.dropArmed) { armDrop(false); act('/api/drop', { device: d }); return; }
+  S.dev = d; store.set('ps-dev', d); PR.devices();
+}
+function clickLine(n) {
+  if (S.dropArmed) { armDrop(false); dropLine(n); return; }
+  S.sel = n;
+  const l = L(n); if (!l) return;
+  renderPanels();
+  if (l.state === 'idle') { if (!l.notSetUp) openMakeCall('', n); else toast('Line ' + n + ' isn\'t set up.'); return; }
+  if (l.state === 'dialing') { toast('Still dialing. Drag Drop call onto the line to cancel.'); return; }
+  act('/api/line/click', { n, device: S.dev });
+}
+function setLineOpen(n, open) { act('/api/line/open', { n, open }, (open ? 'Opened' : 'Closed') + ' line ' + n); }
+function lineMenu(n, e) {
+  const l = L(n); if (!l) return;
+  const fake = { getBoundingClientRect: () => ({ left: e.clientX, bottom: e.clientY }) };
+  const waiting = l.state === 'ringing' || l.state === 'held';
+  const items = [];
+  if (waiting) items.push(l.queue ? { label: 'Remove from Next', run: () => act('/api/line/queue', { n, on: false }) } : { label: 'Add to Next', run: () => act('/api/line/queue', { n, on: true }, 'Line ' + n + ' added to Next') });
+  if (l.number && l.state !== 'idle') items.push({ label: 'Directory / flag caller...', run: () => openDirEntry(dirFor(l)) });
+  if (!l.notSetUp) items.push({ label: l.closed ? 'Open line ' + n : 'Close line ' + n, run: () => setLineOpen(n, l.closed) });
+  if (items.length) openMenu(fake, items);
+}
+const FLAGS = ['', 'Regular', 'Prize winner', 'Alert', 'Banned'];
+function flagTag(f) { return f ? `<span class="ftag f-${f.replace(/\s+/g, '')}">${esc(f.toUpperCase())}</span>` : ''; }
+function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+function dirFor(l) { return S.dirMap && S.dirMap[numKey(l.number)] || { number: l.number, name: l.name === 'TEST CALL' ? '' : (l.name || ''), location: l.location || '', flag: l.flag || '', blocked: false, note: l.note || '' }; }
+function numKey(n) { let k = String(n || '').replace(/\D/g, ''); if (k.length === 11 && k[0] === '1') k = k.slice(1); return k; }
+function nextBump() { return !!store.get('ps-next-bump', false); }
+async function loadDir() { try { const d = await api('/api/directory'); S.dir = d; S.dirMap = Object.fromEntries(d.map(x => [numKey(x.number), x])); } catch (e) {} }
+function openDirEntry(en) {
+  const old = en.number && S.dirMap && S.dirMap[numKey(en.number)] ? en.number : '';
+  modal(old ? 'Directory entry' : 'Add to directory', `<div class="form">
+      <label for="de-num">Number</label><input type="text" id="de-num" class="mono" maxlength="40" value="${esc(en.number || '')}">
+      <label for="de-name">Name</label><input type="text" id="de-name" maxlength="80" value="${esc(en.name || '')}">
+      <label for="de-loc">Location</label><input type="text" id="de-loc" maxlength="80" value="${esc(en.location || '')}">
+      <label for="de-flag">Flag</label><select id="de-flag">${FLAGS.map(f => `<option value="${esc(f)}" ${f === (en.flag || '') ? 'selected' : ''}>${f || '(none)'}</option>`).join('')}</select>
+      <span></span><label class="chk"><input type="checkbox" id="de-block" ${en.blocked ? 'checked' : ''}> Block: calls from this number get a busy signal</label>
+      <label for="de-note">Note</label><input type="text" id="de-note" maxlength="300" value="${esc(en.note || '')}">
+    </div><div class="err-text" id="de-err"></div>`,
+    `${old ? '<button class="btn danger" id="de-del">Remove</button>' : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="de-go">Save</button>`);
+  $('#de-go').onclick = async () => {
+    const entry = { number: $('#de-num').value, name: $('#de-name').value, location: $('#de-loc').value, flag: $('#de-flag').value, blocked: $('#de-block').checked, note: $('#de-note').value };
+    try { await api('/api/directory', { action: 'save', entry, oldNumber: old }); closeModal(); toast('Directory saved'); await loadDir(); renderPanels(); } catch (e) { $('#de-err').textContent = e.message; }
+  };
+  if ($('#de-del')) $('#de-del').onclick = async () => { try { await api('/api/directory', { action: 'delete', entry: { number: old } }); closeModal(); toast('Removed from directory'); await loadDir(); renderPanels(); } catch (e) { $('#de-err').textContent = e.message; } };
+}
+function dropLine(n) {
+  const l = L(n);
+  if (!l || l.state === 'idle') { toast('Line ' + n + ' has no call.'); return; }
+  act('/api/drop', { n }, 'Dropped line ' + n);
+}
+function armDrop(on) {
+  S.dropArmed = on; document.body.classList.toggle('drop-armed', on);
+  document.querySelectorAll('[data-dropper]').forEach(b => b.setAttribute('aria-pressed', on));
+
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (S.dropArmed) armDrop(false); closeMenu(); } });
+function bindDropper(el) {
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault(); const sx = e.clientX, sy = e.clientY; let ghost = null, over = null;
+    const target = ev => { const t = document.elementFromPoint(ev.clientX, ev.clientY); return t && (t.closest('[data-line]') || t.closest('[data-dev]')); };
+    const move = ev => {
+      if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+      if (!ghost) { ghost = document.createElement('div'); ghost.className = 'ghost drop'; ghost.textContent = 'Drop call'; document.body.appendChild(ghost); }
+      ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px';
+      const t = target(ev); if (over && over !== t) over.classList.remove('drop-hover'); if (t) t.classList.add('drop-hover'); over = t;
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      if (!ghost) { armDrop(!S.dropArmed); return; }
+      ghost.remove(); if (!over) return; over.classList.remove('drop-hover');
+      if (over.dataset.line) dropLine(+over.dataset.line);
+      else act('/api/drop', { device: over.dataset.dev });
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+  });
+}
+bindDropper($('#tb-drop'));
+$('#tb-answer').onclick = () => act('/api/answer', { device: S.dev });
+$('#tb-next').onclick = () => act('/api/next', { bump: nextBump() });
+$('#tb-make').onclick = () => openMakeCall('', 0);
+$('#sipChip').onclick = () => openStatus();
+function canControl() {
+  const ss = S.session || {};
+  return !!(ss.admin || ss.role === 'host' || (!ss.hostSet && !ss.screenerSet && ss.role !== 'screener'));
+}
+$('#tb-power').onclick = () => {
+  const s = S.snap || {}; const ok = canControl(); const hint = ok ? '' : 'Host only';
+  openMenu($('#tb-power'), [
+    { label: s.phonesOff ? 'Phones are off' : 'Phone system: ' + (s.engineState || '...'), disabled: true },
+    '-',
+    { label: 'Reconnect (calls stay up)', disabled: !ok || s.phonesOff || s.engineState !== 'running', hint, run: () => act('/api/control/reconnect', {}, 'Reconnecting the SIP accounts...') },
+    { label: 'Restart phone system...', disabled: !ok || s.phonesOff, hint, run: () => openRestart() },
+    s.phonesOff ? { label: 'Phones on...', disabled: !ok, hint, run: () => switchMode(false) } : { label: 'Stop: phones off...', disabled: !ok, hint, run: () => switchMode(true) }
+  ], true);
+};
+$('#lockAdmin').onclick = async () => { await api('/api/logout', { adminOnly: true }).catch(() => {}); await refreshSession(); toast('Admin locked'); };
+
+/* ---------------- menus ---------------- */
+function closeMenu() { $('#menuHost').innerHTML = ''; }
+document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power')) closeMenu(); });
+function openMenu(anchor, items) {
+  const r = anchor.getBoundingClientRect();
+  const host = $('#menuHost');
+  host.innerHTML = `<div class="menu" role="menu" style="left:${Math.min(r.left, window.innerWidth - 260)}px;top:${r.bottom + 4}px">${items.map((it, i) =>
+    it === '-' ? '<hr>' : it.sub ? `<div class="sub">${it.sub.map((s, j) => `<button role="menuitem" data-mi="${i}.${j}" ${s.disabled ? 'disabled' : ''}>${esc(s.label)}${s.hint ? `<span class="lock">${esc(s.hint)}</span>` : ''}</button>`).join('')}</div>`
+      : `<button role="menuitem" data-mi="${i}" ${it.disabled ? 'disabled' : ''}>${esc(it.label)}${it.hint ? `<span class="lock">${esc(it.hint)}</span>` : ''}</button>`).join('')}</div>`;
+  host.querySelectorAll('[data-mi]').forEach(b => b.onclick = () => {
+    const [i, j] = b.dataset.mi.split('.').map(Number);
+    const it = j === undefined ? items[i] : items[i].sub[j];
+    closeMenu(); it.run && it.run();
+  });
+}
+$('#tb-tools').onclick = () => {
+  const admin = S.session && S.session.admin;
+  const locked = S.snap && S.snap.audioLocked;
+  const off = S.snap && S.snap.phonesOff;
+  const need = admin ? '' : 'locked';
+  const lk = locked ? 'a caller is on Device 1' : need;
+  openMenu($('#tb-tools'), [
+    { label: 'Admin', disabled: true, hint: admin ? '' : 'locked' },
+    { sub: [
+      { label: 'General settings...', disabled: !admin, hint: need, run: () => openGeneral() },
+      { label: 'SIP Account settings...', disabled: !admin || locked, hint: lk, run: () => openSIP() },
+      { label: 'Audio settings...', disabled: !admin || locked, hint: lk, run: () => openAudio() },
+      { label: 'Check audio connections...', disabled: !admin, hint: need, run: () => openAudioCheck() },
+      { label: 'Line test...', disabled: !admin, hint: need, run: () => openLineTest() },
+      { label: 'Test calls...', disabled: !admin, hint: need, run: () => openTestCalls() },
+      { label: 'Logins...', disabled: !admin, hint: need, run: () => openLogins() },
+      { label: 'Config/log files...', disabled: !admin, hint: need, run: () => openLogs() }
+    ] },
+    admin ? { label: 'Disable Admin', run: () => $('#lockAdmin').click() } : { label: 'Enable Admin', run: () => openEnableAdmin() },
+    '-',
+    { label: 'Restart phone system...', disabled: off, run: () => openRestart() },
+    off ? { label: 'Phones on...', disabled: !canControl(), run: () => switchMode(false) } : { label: 'Phones off...', disabled: !canControl(), run: () => switchMode(true) },
+    '-',
+    { label: S.layout.locked ? 'Unlock docking' : 'Lock docking', run: () => { S.layout.locked = !S.layout.locked; saveLayout(); renderDock(); } },
+    { label: (nextBump() ? '✓ ' : '') + 'Next puts Device 1 callers on hold', run: () => { store.set('ps-next-bump', !nextBump()); toast(nextBump() ? 'Next will put callers already on Device 1 on hold' : 'Next will add the caller to Device 1 with the others'); } },
+    { label: 'Reset layout', run: () => { S.layout = JSON.parse(JSON.stringify(DEFAULT_LAYOUT)); saveLayout(); renderDock(); } },
+    ...(S.session && S.session.role ? [{ label: 'Sign out (' + myName() + ')', run: async () => { await api('/api/logout', {}).catch(() => {}); location.reload(); } }] : []),
+    { label: 'About...', run: () => openAbout() }
+  ]);
+};
+
+/* ---------------- modals ---------------- */
+function modal(title, body, buttons, big) {
+  const host = $('#modalHost');
+  host.innerHTML = `<div class="scrim"><div class="modal ${big ? 'big' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+    <div class="mh"><h3>${esc(title)}</h3><button class="x" aria-label="Close" data-close>×</button></div>
+    <div class="mb">${body}</div>
+    <div class="mf">${buttons || '<button class="btn" data-close>Close</button>'}</div></div></div>`;
+  host.querySelectorAll('[data-close]').forEach(b => b.onclick = closeModal);
+  host.querySelector('.scrim').addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+  const f = host.querySelector('input:not([disabled]),select,textarea'); if (f) setTimeout(() => f.focus(), 30);
+  return host.querySelector('.modal');
+}
+function closeModal() { $('#modalHost').innerHTML = ''; }
+
+function openMakeCall(number, n) {
+  const lines = (S.snap && S.snap.lines || []).filter(l => l.state === 'idle' && !l.notSetUp);
+  if (!lines.length) { toast('No free line to call out on.', true); return; }
+  if (!n || !lines.find(l => l.n === n)) n = lines[0].n;
+  const m = modal('Make call', `
+    <div class="field"><label for="mc-num">Number</label><input type="text" id="mc-num" class="mono" inputmode="tel" autocomplete="off" value="${esc(number)}"></div>
+    <div class="dialpad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'].map(k => `<button type="button" data-k="${k}">${k}</button>`).join('')}</div>
+    <div class="field"><label for="mc-line">Line</label><select id="mc-line">${lines.map(l => `<option value="${l.n}" ${l.n === n ? 'selected' : ''}>Line ${l.n} · ${esc(l.label)}</option>`).join('')}</select></div>
+    <div class="field"><label>Goes to</label><div class="ro">${esc(devName[S.dev])}</div></div>`,
+    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="mc-go">Dial</button>');
+  m.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const i = $('#mc-num'); i.value += b.dataset.k; i.focus(); });
+  const go = async () => {
+    const ok = await act('/api/makecall', { n: +$('#mc-line').value, number: $('#mc-num').value, device: S.dev });
+    if (ok) { S.sel = +$('#mc-line').value; closeModal(); toast('Dialing...'); }
+  };
+  $('#mc-go').onclick = go;
+  $('#mc-num').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+}
+
+function openStatus() {
+  const s = S.snap; if (!s) return;
+  const pill = (t, ok) => `<span class="pill ${ok ? 'ok' : 'bad'}">${esc(t)}</span>`;
+  modal('Phone system status', `
+    <div class="kv"><span>Phone system</span><span>${esc(s.phonesOff ? 'Phones off' : s.engineState)}${s.engineDetail ? ' · ' + esc(s.engineDetail) : ''}</span>
+    ${(s.providers || []).map(p => `<span>${esc(p.name)}</span><span>${pill(p.status, p.ok)}</span>`).join('')}
+    ${(s.devices || []).map(d => `<span>${esc(d.name)}</span><span>${pill(d.status, d.ok)}</span>`).join('')}
+    <span>Version</span><span>${esc(s.version)}</span></div>`,
+    '<button class="btn" data-close>Close</button><button class="btn primary" id="st-restart">Restart phone system...</button>');
+  $('#st-restart').onclick = () => openRestart();
+}
+
+function openRestart() {
+  const n = (S.snap && S.snap.lines || []).filter(l => l.state !== 'idle').length;
+  if (!canControl()) { openEnableAdmin(() => openRestart()); return; }
+  modal('Restart phone system', `${n ? `<div class="note lock"><b>${n} call${n > 1 ? 's' : ''} on the lines will be cut off.</b></div>` : '<div class="note info">No calls on the lines.</div>'}`,
+    `<button class="btn" data-close>Cancel</button><button class="btn ${n ? 'danger' : 'primary'}" id="rs-go">Restart now</button>`);
+  $('#rs-go').onclick = async () => { if (await act('/api/control/restart', {}, 'Restarting the phone system...')) closeModal(); };
+}
+
+function openEnableAdmin(then) {
+  if (S.session && !S.session.adminSet) {
+    if (!S.session.local) { modal('Enable Admin', '<p style="margin:0">Create the admin password on the Screener PC first.</p>'); return; }
+    modal('Create admin password', `<div class="field"><label for="ap1">New admin password</label><input type="password" id="ap1" autocomplete="new-password"></div>
+      <div class="field"><label for="ap2">Type it again</label><input type="password" id="ap2" autocomplete="new-password"></div><div class="err-text" id="aperr"></div>`,
+      '<button class="btn" data-close>Cancel</button><button class="btn primary" id="ap-go">Create</button>');
+    $('#ap-go').onclick = async () => {
+      if ($('#ap1').value !== $('#ap2').value) { $('#aperr').textContent = 'The two passwords don\'t match.'; return; }
+      try { await api('/api/admin/setup', { password: $('#ap1').value }); closeModal(); await refreshSession(); toast('Admin password created. Admin is unlocked.'); then && then(); } catch (e) { $('#aperr').textContent = e.message; }
+    };
+    return;
+  }
+  modal('Enable Admin', `<div class="field"><label for="adpw">Admin password</label><input type="password" id="adpw" autocomplete="current-password"></div><div class="err-text" id="aderr"></div>`,
+    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="ad-go">Unlock</button>');
+  const go = async () => {
+    try { await api('/api/login', { kind: 'admin', password: $('#adpw').value }); closeModal(); await refreshSession(); toast('Admin unlocked'); then && then(); } catch (e) { $('#aderr').textContent = e.message; }
+  };
+  $('#ad-go').onclick = go; $('#adpw').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+}
+async function refreshSession() { try { S.session = await api('/api/session'); } catch (e) {} renderToolbar(); }
+
+async function openLogins() {
+  const st = await getSettings(); if (!st) return;
+  const row = (k, label, set, opt) => `<div class="section-t full">${label}</div>
+    <label for="pw-${k}1">New password</label><input type="password" id="pw-${k}1" autocomplete="new-password" placeholder="${set ? '(set, leave blank to keep)' : (opt ? '(none)' : '')}">
+    <label for="pw-${k}2">Type it again</label><input type="password" id="pw-${k}2" autocomplete="new-password">
+    ${opt && set ? `<span></span><label class="chk"><input type="checkbox" id="pw-${k}x"> Remove the ${label} password</label>` : ''}`;
+  modal('Logins', `<div class="form">${row('host', 'Host', st.hostSet, true)}${row('screener', 'Screener', st.screenerSet, true)}${row('admin', 'Admin', true, false)}</div><div class="err-text" id="pwerr"></div>`,
+    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="pw-go">Save</button>', true);
+  $('#pw-go').onclick = async () => {
+    try {
+      for (const k of ['host', 'screener', 'admin']) {
+        const a = $('#pw-' + k + '1').value, b = $('#pw-' + k + '2').value, x = $('#pw-' + k + 'x');
+        if (a !== b) throw new Error('The two ' + k + ' passwords don\'t match.');
+        if (a) await api('/api/admin/password', { kind: k, password: a });
+        else if (x && x.checked) await api('/api/admin/password', { kind: k, password: '' });
+      }
+      closeModal(); refreshSession(); toast('Logins saved');
+    } catch (e) { $('#pwerr').textContent = e.message; }
+  };
+}
+
+function openAbout() {
+  modal('About Screener', `<p style="margin:0"><b>Screener</b> ${esc(S.snap ? S.snap.version : '')}<br>Phone engine: FreeSWITCH 1.10.12 (open source, MPL 1.1).</p>`);
+}
+
+async function switchMode(off) {
+  const n = (S.snap && S.snap.lines || []).filter(l => l.state !== 'idle').length;
+  if (off) {
+    modal('Phones off', n ? `<div class="note lock"><b>${n} call(s) will be cut off.</b></div>` : '<div class="note info">No calls on the lines.</div>',
+      '<button class="btn" data-close>Cancel</button><button class="btn danger" id="sw-go">Phones off</button>');
+  } else {
+    modal('Phones on', '<div class="note info">Close any other phone software using the same SIP ports first.</div>',
+      '<button class="btn" data-close>Cancel</button><button class="btn primary" id="sw-go">Phones on</button>');
+  }
+  $('#sw-go').onclick = async () => { if (await act('/api/control/phones-off', { on: off })) closeModal(); };
+}
+
+/* ---- settings windows ---- */
+function tabsModal(title, tabs, onSave) {
+  const m = modal(title, `<div class="settabs" role="tablist">${tabs.map((t, i) => `<button class="tab" role="tab" data-st="${i}" aria-selected="${i === 0}">${esc(t.name)}</button>`).join('')}</div><div id="st-body"></div><div class="err-text" id="st-err"></div>`,
+    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="st-save">Save</button>', true);
+  m.querySelector('.mb').style.paddingTop = '0';
+  const bodies = tabs.map(t => { const d = document.createElement('div'); d.className = 'form'; d.style.paddingTop = '14px'; d.innerHTML = t.html; return d; });
+  const show = i => { $('#st-body').innerHTML = ''; $('#st-body').appendChild(bodies[i]); m.querySelectorAll('[data-st]').forEach(b => b.setAttribute('aria-selected', +b.dataset.st === i)); tabs[i].init && tabs[i].init(bodies[i]); };
+  m.querySelectorAll('[data-st]').forEach(b => b.onclick = () => show(+b.dataset.st));
+  show(0);
+  $('#st-save').onclick = async () => {
+    $('#st-err').textContent = '';
+    try { await onSave(bodies); } catch (e) { $('#st-err').textContent = e.message; }
+  };
+  return bodies;
+}
+const fld = (label, id, val, type, extra) => `<label for="${id}">${esc(label)}</label><input type="${type || 'text'}" id="${id}" value="${esc(val)}" ${extra || ''}>`;
+const chk = (label, id, on) => `<span></span><label class="chk"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${esc(label)}</label>`;
+const sec = t => `<div class="section-t full">${esc(t)}</div>`;
+const val = (root, id) => root.querySelector('#' + id).value;
+const ck = (root, id) => root.querySelector('#' + id).checked;
+const num = (root, id) => parseInt(val(root, id), 10) || 0;
+
+async function afterSave(r) {
+  closeModal();
+  if (r && r.needsRestart) {
+    const n = r.activeCalls || 0;
+    modal('Restart phone system?', n ? `<div class="note lock"><b>Restarting now cuts off ${n} call(s).</b></div>` : '<div class="note info">Saved. The change takes effect after a restart.</div>',
+      `<button class="btn" data-close>Later</button><button class="btn primary" id="as-go">Restart now</button>`);
+    $('#as-go').onclick = async () => { if (await act('/api/control/restart', {}, 'Restarting the phone system...')) closeModal(); };
+  } else toast('Settings saved');
+}
+async function getSettings() {
+  try { return await api('/api/admin/settings'); } catch (e) { toast(e.message, true); if (/locked/i.test(e.message)) refreshSession(); return null; }
+}
+
+async function openGeneral() {
+  const s = await getSettings(); if (!s) return;
+  const L = s.location, H = s.handset;
+  tabsModal('Settings', [
+    { name: 'Location', html: `
+      ${fld('Country code', 'lo-cc', L.countryCode)}${fld('International access code', 'lo-ic', L.internationalCode)}
+      ${fld('Long distance code', 'lo-ld', L.longDistanceCode)}${fld('Local area code', 'lo-ac', L.localAreaCode)}
+      ${fld('Minimum digits for location lookup', 'lo-md', L.minDigits, 'number', 'min="3" max="15"')}
+      ${fld('Interpret these numbers as caller number withheld', 'lo-wh', L.withheldNumbers, 'text', 'placeholder="comma separated"')}
+` },
+    { name: 'Handset', html: `
+      ${chk('Handset enabled', 'hs-en', H.enabled)}${chk('Auto answer', 'hs-aa', H.autoAnswer)}
+      <label for="hs-user">User @ domain</label><div style="display:flex;gap:6px;align-items:center"><input type="text" id="hs-user" value="${esc(H.user)}"> @ <input type="text" id="hs-dom" value="${esc(H.domain)}" placeholder="(any)"></div>
+      ${fld('Password', 'hs-pw', '', 'password', `placeholder="${s.handsetHasPassword ? '(saved, leave blank to keep)' : '(none)'}" autocomplete="new-password"`)}
+      ${s.handsetHasPassword ? chk('Remove the saved handset password', 'hs-clr', false) : ''}
+      ${fld('Local port', 'hs-port', H.localPort, 'number')}
+      ${fld('External IP Address', 'hs-ext', H.externalIp, 'text', 'placeholder="(blank)"')}
+      <label>Registration</label><div class="ro">${esc((S.snap.devices || []).find(d => d.id === 'handset')?.status || '')}</div>` },
+    { name: 'Screener', html: `
+      ${fld('Screen port (web)', 'g-port', s.webPort, 'number')}
+      ${fld('Keep log files for (days)', 'g-days', s.logDays, 'number')}` }
+  ], async b => {
+    const [lo, hs, g] = b;
+    await api('/api/admin/settings', { section: 'location', data: { countryCode: val(lo, 'lo-cc'), internationalCode: val(lo, 'lo-ic'), longDistanceCode: val(lo, 'lo-ld'), localAreaCode: val(lo, 'lo-ac'), minDigits: num(lo, 'lo-md'), withheldNumbers: val(lo, 'lo-wh') } });
+    const hsData = { enabled: ck(hs, 'hs-en'), autoAnswer: ck(hs, 'hs-aa'), user: val(hs, 'hs-user'), domain: val(hs, 'hs-dom'), password: val(hs, 'hs-pw'), clearPassword: !!(hs.querySelector('#hs-clr') && ck(hs, 'hs-clr')), localPort: num(hs, 'hs-port'), externalIp: val(hs, 'hs-ext') };
+    const changed = JSON.stringify([hsData.enabled, hsData.autoAnswer, hsData.user, hsData.domain, hsData.localPort, hsData.externalIp]) !== JSON.stringify([H.enabled, H.autoAnswer, H.user, H.domain, H.localPort, H.externalIp]) || hsData.password || hsData.clearPassword;
+    let r = null;
+    if (changed) r = await api('/api/admin/settings', { section: 'handset', data: hsData });
+    const newPort = num(g, 'g-port');
+    await api('/api/admin/settings', { section: 'general', data: { webPort: newPort, logDays: num(g, 'g-days') } });
+    if (newPort !== s.webPort) { closeModal(); modal('Screen port changed', `<p style="margin:0">http://${esc(location.hostname)}:${newPort}/</p>`); return; }
+    afterSave(r);
+  });
+}
+
+async function openSIP() {
+  const s = await getSettings(); if (!s) return;
+  const status = id => ((S.snap && S.snap.providers) || []).find(p => p.id === id)?.status || '';
+  const total = s.providers.reduce((n, p) => n + (p.enabled ? p.lines : 0), 0);
+  const m = modal('SIP Account settings', `
+    <div class="settabs" role="tablist"><button class="tab" role="tab" data-t="0" aria-selected="true">Accounts</button><button class="tab" role="tab" data-t="1" aria-selected="false">NAT/Firewall</button></div>
+    <div id="sip-t0" style="padding-top:14px">
+      <div class="acct">${s.providers.map(p => `<div><div class="nm">${esc(p.name)}</div><div class="sub">${p.lines} line${p.lines === 1 ? '' : 's'} · ${esc(p.enabled ? (status(p.id) || (p.server && p.username ? '' : 'Not set up')) : 'Disabled')}</div></div>
+        <button class="btn" data-edit="${esc(p.id)}">Edit</button><button class="btn" data-rm="${esc(p.id)}">Remove</button>`).join('') || '<div class="muted">No accounts</div>'}</div>
+      <div style="margin-top:14px"><button class="btn primary" id="sip-add" ${total >= 12 ? 'disabled' : ''}>Add account</button> <span class="small muted">${total} of 12 lines</span></div>
+    </div>
+    <div id="sip-t1" class="form" style="padding-top:14px" hidden>
+      ${fld('Local SIP port', 'n-port', s.audio.localSipPort, 'number')}
+      ${fld('This PC\'s network address', 'n-ip', s.audio.localIp, 'text', 'placeholder="automatic"')}
+      ${fld('External IP Address', 'n-ext', s.audio.externalIp, 'text', 'placeholder="(blank)"')}
+      <span></span><div><button class="btn primary" id="nat-save">Save</button></div>
+    </div><div class="err-text" id="sip-err"></div>`, null, true);
+  m.querySelectorAll('[data-t]').forEach(b => b.onclick = () => {
+    m.querySelectorAll('[data-t]').forEach(x => x.setAttribute('aria-selected', x === b));
+    $('#sip-t0').hidden = b.dataset.t !== '0'; $('#sip-t1').hidden = b.dataset.t !== '1';
+  });
+  const err = e => { $('#sip-err').textContent = e.message; };
+  $('#sip-add').onclick = () => openAddAccount();
+  m.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openEditAccount(s, s.providers.find(p => p.id === b.dataset.edit)));
+  m.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => {
+    const p = s.providers.find(x => x.id === b.dataset.rm);
+    modal('Remove ' + p.name, `<div class="note lock">Remove the account "${esc(p.name)}" and its ${p.lines} line${p.lines === 1 ? '' : 's'}?</div><div class="err-text" id="rm-err"></div>`,
+      '<button class="btn" data-close>Cancel</button><button class="btn danger" id="rm-go">Remove</button>');
+    $('#rm-go').onclick = async () => { try { afterSave(await api('/api/admin/settings', { section: 'sip-remove', data: { id: p.id } })); } catch (e) { $('#rm-err').textContent = e.message; } };
+  });
+  $('#nat-save').onclick = async () => {
+    const r = $('#sip-t1');
+    try { afterSave(await api('/api/admin/settings', { section: 'nat', data: { localSipPort: num(r, 'n-port'), localIp: val(r, 'n-ip'), externalIp: val(r, 'n-ext') } })); } catch (e) { err(e); }
+  };
+}
+function openAddAccount() {
+  modal('Add account', `<div class="form">${fld('Account name', 'aa-name', '', 'text', 'maxlength="40" autocomplete="off"')}${fld('Lines', 'aa-lines', 1, 'number', 'min="1" max="12"')}</div><div class="err-text" id="aa-err"></div>`,
+    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="aa-go">Add</button>');
+  $('#aa-go').onclick = async () => {
+    try {
+      await api('/api/admin/settings', { section: 'sip-add', data: { name: $('#aa-name').value, lines: +$('#aa-lines').value } });
+      const s = await getSettings(); if (!s) return;
+      openEditAccount(s, s.providers[s.providers.length - 1]);
+    } catch (e) { $('#aa-err').textContent = e.message; }
+  };
+}
+function openEditAccount(s, p) {
+  if (!p) return;
+  tabsModal(p.name, [{ name: 'Account', html: `
+    ${sec('Display')}
+    ${chk('Enabled', 'p-en', p.enabled)}
+    ${fld('Account name', 'p-name', p.name)}
+    ${fld('Lines', 'p-lines', p.lines, 'number', 'min="1" max="12"')}
+    ${fld('Line label', 'p-label', p.lineLabel)}
+    ${sec('SIP Server')}
+    ${fld('Server (registrar)', 'p-server', p.server)}
+    ${fld('User name', 'p-user', p.username, 'text', 'autocomplete="off"')}
+    ${fld('Auth user name', 'p-auth', p.authUser, 'text', 'placeholder="(same as user name)" autocomplete="off"')}
+    ${fld('Password', 'p-pw', '', 'password', `autocomplete="new-password" placeholder="${p.hasPassword ? '(saved, leave blank to keep)' : ''}"`)}
+    ${fld('Domain / realm', 'p-domain', p.domain, 'text', 'placeholder="(same as server)"')}
+    ${fld('Outbound proxy', 'p-proxy', p.proxy, 'text', 'placeholder="(none)"')}
+    ${chk('Register', 'p-reg', p.register)}
+    ${fld('Register every (seconds)', 'p-regs', p.registerSecs, 'number')}
+    ${fld('Caller ID number for outgoing calls', 'p-cid', p.callerId, 'text', 'placeholder="(provider default)"')}
+    ${fld('This number (DID)', 'p-did', p.phoneNumber, 'text', 'placeholder="(optional)"')}
+    ${sec('Number Rules')}
+    ${chk('Add a 1 to 10-digit numbers when dialing out', 'p-add1', p.addOneTo10Digits)}
+    ${chk('Strip +1 from incoming numbers', 'p-strip', p.stripPlusOneInbound)}` }], async b => {
+    const r = b[0];
+    afterSave(await api('/api/admin/settings', { section: 'sip-edit', data: { id: p.id, enabled: ck(r, 'p-en'), lines: num(r, 'p-lines'), lineLabel: val(r, 'p-label'), name: val(r, 'p-name'),
+      server: val(r, 'p-server'), username: val(r, 'p-user'), authUser: val(r, 'p-auth'), password: val(r, 'p-pw'), domain: val(r, 'p-domain'), proxy: val(r, 'p-proxy'),
+      register: ck(r, 'p-reg'), registerSecs: num(r, 'p-regs'), callerId: val(r, 'p-cid'), phoneNumber: val(r, 'p-did'), maxJitterMs: p.maxJitterMs,
+      addOneTo10Digits: ck(r, 'p-add1'), stripPlusOneInbound: ck(r, 'p-strip') } }));
+  });
+}
+
+async function openAudio() {
+  const s = await getSettings(); if (!s) return;
+  const a = s.audio;
+  const chkRes = await api('/api/admin/audiocheck').catch(() => ({ devices: [] }));
+  const devs = chkRes.devices || [];
+  const pick = (id, cur, input) => {
+    const names = [...new Set(devs.filter(d => input ? d.inputs > 0 : d.outputs > 0).map(d => d.name))];
+    if (cur && !names.includes(cur)) names.unshift(cur);
+    if (!devs.length) return `<input type="text" id="${id}" value="${esc(cur)}">`;
+    // A real dropdown: a text box with suggestions only shows names matching what's already typed.
+    return `<select id="${id}">${cur ? '' : '<option value="" selected>(choose)</option>'}${names.map(n => `<option value="${esc(n)}" ${n === cur ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+  };
+  tabsModal('Audio settings', [{ name: 'Devices', html: `
+    ${sec('Device 1')}
+    ${chk('Device 1 enabled', 'a-en', a.device1.enabled)}
+    <label for="a-out">Output channel (to the console)</label>${pick('a-out', a.device1.output, false)}
+    <label for="a-in">Input channel (mix-minus)</label>${pick('a-in', a.device1.input, true)}
+    ${sec('Music on Hold')}
+    <label for="a-moh">Music on Hold input (program)</label>${pick('a-moh', a.musicOnHold, true)}
+    ${sec('Audio')}
+    <label for="a-pkt">Send packet size</label><select id="a-pkt">${[10, 20, 30, 40].map(v => `<option ${v === a.packetMs ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <label>Audio port range</label><div style="display:flex;gap:6px;align-items:center"><input type="number" id="a-r1" value="${a.rtpPortStart}"> to <input type="number" id="a-r2" value="${a.rtpPortEnd}"></div>
+    ${devs.length ? '' : `<div class="note full">${esc(chkRes.error || 'Phones off: no device list.')}</div>`}` }],
+  async b => {
+    const r = b[0];
+    afterSave(await api('/api/admin/settings', { section: 'audio', data: { device1: { enabled: ck(r, 'a-en'), output: val(r, 'a-out'), input: val(r, 'a-in') }, musicOnHold: val(r, 'a-moh'), packetMs: +val(r, 'a-pkt'), rtpPortStart: num(r, 'a-r1'), rtpPortEnd: num(r, 'a-r2') } }));
+  });
+}
+
+async function openAudioCheck() {
+  let c;
+  try { c = await api('/api/admin/audiocheck'); } catch (e) { toast(e.message, true); return; }
+  modal('Check audio connections', `
+    ${c.error ? `<div class="note">${esc(c.error)}</div>` : ''}
+    <div class="kv"><span>Device 1</span><span>${esc(c.device1 || '-')}</span><span>Music on Hold</span><span>${esc(c.moh || '-')}</span></div>
+    <div class="tablewrap"><table class="devtable"><thead><tr><th>#</th><th>Windows sound device</th><th>Type</th><th>In</th><th>Out</th></tr></thead><tbody>
+    ${(c.devices || []).map(d => `<tr><td class="mono">${d.id}</td><td>${esc(d.name)}</td><td>${esc(d.hostApi)}</td><td>${d.inputs}</td><td>${d.outputs}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No devices listed.</td></tr>'}
+    </tbody></table></div>`, null, true);
+}
+
+async function openLogs() {
+  let r;
+  try { r = await api('/api/admin/logs'); } catch (e) { toast(e.message, true); return; }
+  modal('Config/log files', `
+    <div class="kv"><span>Folder</span><span class="mono">${esc(r.folder)}</span></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn primary" href="/api/admin/logs.zip?days=3" download>Download last 3 days (zip)</a><a class="btn" href="/api/admin/logs.zip?days=14" download>Last 14 days</a></div>
+    <div class="tablewrap" style="max-height:260px"><table><thead><tr><th>File</th><th>Changed</th><th>Size</th></tr></thead><tbody>
+    ${(r.files || []).slice(0, 60).map(f => `<tr><td class="mono">${esc(f.name)}</td><td>${esc(f.mod)}</td><td>${Math.ceil(f.size / 1024)} KB</td></tr>`).join('')}
+    </tbody></table></div>`, null, true);
+}
+
+async function openTestCalls() {
+  const s = await getSettings(); if (!s) return;
+  const recs = await api('/api/admin/testrecordings').catch(() => []);
+  const provs = s.providers.filter(p => p.enabled);
+  const testN = ((S.snap && S.snap.lines) || []).filter(l => l.test).length;
+  modal('Test calls', `<div class="form">
+      <label for="tc-p">Account</label><select id="tc-p">${provs.map(p => `<option value="${esc(p.id)}">${esc(p.name)} (${p.lines} line${p.lines === 1 ? '' : 's'})</option>`).join('')}</select>
+      ${fld('Test callers', 'tc-n', 1, 'number', 'min="1" max="12"')}
+      <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="tc-go" ${provs.length ? '' : 'disabled'}>Ring</button><button class="btn danger" id="tc-drop" ${testN ? '' : 'disabled'}>Drop all test calls (${testN})</button></div>
+    </div><div class="err-text" id="tc-err"></div>
+    <div class="section-t">Recordings (what each test caller heard)</div>
+    <div class="tablewrap" style="max-height:300px"><table><thead><tr><th>Recording</th><th></th></tr></thead><tbody>
+    ${recs.map(r => `<tr><td class="mono small">${esc(r.mod)} · ${esc(r.name.split('-').pop().replace('.wav', ''))} · ${Math.ceil(r.size / 1024)} KB</td><td><audio controls preload="none" src="/api/admin/testrecordings?name=${encodeURIComponent(r.name)}"></audio></td></tr>`).join('') || '<tr><td colspan="2" class="muted">None</td></tr>'}
+    </tbody></table></div>`, null, true);
+  $('#tc-go').onclick = async () => {
+    try { const r = await api('/api/admin/testcalls', { provider: $('#tc-p').value, count: num($('#modalHost'), 'tc-n') }); closeModal(); toast('Ringing ' + r.started + ' test call(s)'); } catch (e) { $('#tc-err').textContent = e.message; }
+  };
+  $('#tc-drop').onclick = async () => { if (await act('/api/admin/testcalls', { dropAll: true }, 'Dropped test calls')) closeModal(); };
+}
+
+async function openLineTest() {
+  const m = modal('Line test', `<p style="margin:0 0 10px">Rings one test call on a free line and checks, in about 20 seconds:</p>
+    <ol style="margin:0 0 10px;padding-left:20px"><li>On hold: does the caller hear program?</li><li>On Device 1: does the caller hear the mix-minus, without hearing themselves?</li></ol>
+    <div class="note info">The test caller beeps on Device 1's output for about 8 seconds. Listen in cue or preview, and keep that fader off the air.</div>
+    <div id="lt-out"></div><div class="err-text" id="lt-err"></div>`,
+    '<button class="btn" data-close>Close</button><button class="btn primary" id="lt-go">Run line test</button>');
+  $('#lt-go').onclick = async () => {
+    const b = $('#lt-go'); b.disabled = true; b.textContent = 'Testing...'; $('#lt-err').textContent = ''; $('#lt-out').innerHTML = '';
+    try {
+      const r = await api('/api/admin/linetest', {});
+      const word = (st, db) => st === 'ok' ? `<span class="pill ok">Heard audio</span> <span class="small muted">${db} dB</span>` : st === 'silent' ? '<span class="pill bad">Silent</span>' : '<span class="pill bad">Not set up</span>';
+      $('#lt-out').innerHTML = `<div class="kv" style="margin-top:12px">
+        <span>Account / line</span><span>${esc(r.account)} · line ${r.line}</span>
+        <span>On hold</span><span>${word(r.hold, r.holdDb)}</span>
+        <span>On Device 1</span><span>${word(r.device1, r.device1Db)}</span>
+        <span>Echo</span><span>${r.echo ? '<span class="pill bad">Caller hears themselves</span>' : '<span class="pill ok">None found</span>'}</span>
+        <span>Recording</span><span><audio controls preload="none" src="/api/admin/testrecordings?name=${encodeURIComponent(r.recording)}"></audio></span></div>
+        ${r.notes.length ? `<div class="note lock" style="margin-top:10px">${r.notes.map(esc).join('<br>')}</div>` : '<div class="note info" style="margin-top:10px">All good. Did you hear the beeps on Device 1? If yes, the line works both ways.</div>'}`;
+    } catch (e) { $('#lt-err').textContent = e.message; }
+    b.disabled = false; b.textContent = 'Run again';
+  };
+}
+
+/* ---------------- clock ---------------- */
+function tick() {
+  if (S.snap) for (const l of S.snap.lines || []) {
+    const el = document.querySelector('#line-' + l.n + ' .tm');
+    if (el && l.state !== 'idle') el.textContent = fmt(l.stateSince) + ' / ' + fmt(l.callStart);
+  }
+  const c = new Date();
+  $('#tbClock').textContent = c.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const bc = $('#bigclock'); if (bc) bc.textContent = c.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+}
+setInterval(tick, 1000);
+
+/* ---------------- start ---------------- */
+renderDock();
+checkSession();
+})();
