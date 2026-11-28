@@ -218,6 +218,37 @@ check("Next with nobody waiting says so", "error" in call("/api/next", {"bump": 
 for n in range(1, 7): call("/api/drop", {"n": n})
 wait(0.6)
 
+# saved callers: a name typed in Call Details is saved when the call ends
+fake("/ring?from=8035557777&gw="+CALLERS); wait()
+L, _ = lines()
+n7 = next(n for n, l in L.items() if l["state"] != "idle")
+call("/api/details", {"n": n7, "name": "Sarah", "location": "Lexington", "point": "Gamecocks QB"})
+call("/api/drop", {"n": n7}); wait(0.6)
+sv = [d for d in call("/api/directory") if "".join(c for c in d["number"] if c.isdigit()).endswith("5557777")]
+check("auto-save: caller saved when the call ends", len(sv) == 1 and sv[0]["name"] == "Sarah" and sv[0]["location"] == "Lexington" and sv[0]["note"] == "Gamecocks QB")
+fake("/ring?from=8035557777&gw="+CALLERS); wait()
+L, _ = lines()
+n7 = next(n for n, l in L.items() if l["state"] != "idle")
+check("auto-save: name fills in next time", L[n7]["name"] == "Sarah" and L[n7]["location"] == "Lexington")
+call("/api/drop", {"n": n7}); wait(0.6)
+fake("/ring?from=%2B18035551212&gw="+CALLERS); wait()
+L, _ = lines()
+n7 = next(n for n, l in L.items() if l["state"] != "idle")
+call("/api/details", {"n": n7, "name": "Big Mike", "location": "Irmo", "point": ""})
+call("/api/drop", {"n": n7}); wait(0.6)
+bm = [d for d in call("/api/directory") if d["name"] == "Big Mike"]
+check("auto-save keeps flag and note when point is empty", len(bm) == 1 and bm[0]["flag"] == "Alert" and bm[0]["note"] == "Talks long")
+gs = call("/api/admin/settings")
+check("auto-save is on by default", gs.get("autoSaveCallers") is True)
+check("auto-save can be turned off", call("/api/admin/settings", {"section": "general", "data": {"webPort": gs["webPort"], "logDays": gs["logDays"], "autoSaveCallers": False}}).get("ok"))
+fake("/ring?from=8035558888&gw="+CALLERS); wait()
+L, _ = lines()
+n7 = next(n for n, l in L.items() if l["state"] != "idle")
+call("/api/details", {"n": n7, "name": "Nobody", "location": "", "point": ""})
+call("/api/drop", {"n": n7}); wait(0.6)
+check("auto-save off: nothing saved", not any(d["name"] == "Nobody" for d in call("/api/directory")))
+call("/api/admin/settings", {"section": "general", "data": {"webPort": gs["webPort"], "logDays": gs["logDays"], "autoSaveCallers": True}})
+
 # chat and logins
 check("chat send", call("/api/chat", {"text": "Line 2 is Mike, about the game"}).get("ok"))
 msgs = call("/api/chat")

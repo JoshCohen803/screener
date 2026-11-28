@@ -614,7 +614,7 @@ func applyUpdate(installDir, stage string, pid, port int) {
 		}
 	}
 	if err := startScreener(installDir); err == nil {
-		if waitVersion(port, m.Version, 2*time.Minute) {
+		if waitVersion(lg, port, m.Version, 3*time.Minute) {
 			setInstalledVersion(m.Version)
 			finish(true, "Updated to "+m.Version+".")
 			return
@@ -624,7 +624,7 @@ func applyUpdate(installDir, stage string, pid, port int) {
 	_ = stopScreener(0)
 	restore()
 	_ = startScreener(installDir)
-	if waitVersion(port, from, 2*time.Minute) {
+	if waitVersion(lg, port, from, 3*time.Minute) {
 		finish(false, fmt.Sprintf("%s didn't start properly, so %s was put back. Your settings were not changed.", m.Version, from))
 	} else {
 		finish(false, fmt.Sprintf("%s didn't start properly, and %s didn't come back either. Run the installer for %s.", m.Version, from, from))
@@ -684,16 +684,63 @@ func currentInstalledVersion(installDir string) string {
 	return "unknown"
 }
 
-func waitVersion(port int, version string, d time.Duration) bool {
-	deadline := time.Now().Add(d)
+// waitVersion waits until the Screener service is answering as version. It asks the screen
+// (127.0.0.1, then ::1) and, if that doesn't answer, reads the note the service writes once its
+// screen is up (public/running.json), together with the service state.
+func waitVersion(lg *Logger, port int, version string, d time.Duration) bool {
+	since := time.Now()
+	deadline := since.Add(d)
+	last := ""
 	for time.Now().Before(deadline) {
-		var st struct {
-			Version string `json:"version"`
+		var errs []string
+		for _, h := range localHosts {
+			var st struct {
+				Version string `json:"version"`
+			}
+			err := localCallHost(h, port, "GET", "/api/local/status", nil, &st)
+			if err == nil && st.Version == version {
+				lg.System("Update helper: %s is answering on %s", version, h)
+				return true
+			}
+			if err == nil {
+				err = fmt.Errorf("answered as %q", st.Version)
+			}
+			errs = append(errs, h+": "+err.Error())
 		}
-		if localCall(port, "GET", "/api/local/status", nil, &st) == nil && st.Version == version {
+		if ri, ok := readRunning(); ok && ri.Version == version && ri.Started >= since.Add(-5*time.Second).UnixMilli() && screenerRunning() {
+			lg.System("Update helper: %s is running (service running, screen up on port %d)", version, ri.Port)
 			return true
+		}
+		if s := strings.Join(errs, "; "); s != last {
+			lg.System("Update helper: waiting for %s (%s)", version, s)
+			last = s
 		}
 		time.Sleep(time.Second)
 	}
 	return false
+}
+
+// runningInfo is written by the service once its screen is listening.
+type runningInfo struct {
+	Version string `json:"version"`
+	Pid     int    `json:"pid"`
+	Port    int    `json:"port"`
+	Started int64  `json:"started"` // Unix ms
+}
+
+func runningFile() string { return filepath.Join(DefaultPaths().DataDir, "public", "running.json") }
+
+func readRunning() (runningInfo, bool) {
+	var ri runningInfo
+	b, err := os.ReadFile(runningFile())
+	if err != nil || json.Unmarshal(b, &ri) != nil {
+		return ri, false
+	}
+	return ri, true
+}
+
+func writeRunning(port int) {
+	b, _ := json.Marshal(runningInfo{Version: Version, Pid: os.Getpid(), Port: port, Started: time.Now().UnixMilli()})
+	_ = os.MkdirAll(filepath.Dir(runningFile()), 0o755)
+	_ = os.WriteFile(runningFile(), b, 0o644)
 }

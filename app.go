@@ -111,6 +111,7 @@ func (a *App) serveLoop() {
 		a.srv, a.port = srv, port
 		a.srvMu.Unlock()
 		a.log.System("Screen available at http://<this PC's address>:%d", port)
+		writeRunning(port)
 		err = srv.Serve(ln)
 		select {
 		case <-a.stopCh:

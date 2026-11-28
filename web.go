@@ -554,7 +554,7 @@ func (w *Web) settingsView() map[string]any {
 	hasHsPw := hs.Password != ""
 	hs.Password = ""
 	return map[string]any{
-		"webPort": s.WebPort, "logDays": s.LogDays,
+		"webPort": s.WebPort, "logDays": s.LogDays, "autoSaveCallers": !s.NoAutoSaveCallers,
 		"providers": provs, "handset": hs, "handsetHasPassword": hasHsPw,
 		"audio": s.Audio, "location": s.Location, "phonesOff": s.PhonesOff,
 		"hostSet": s.HostHash != "", "screenerSet": s.ScreenerHash != "",
@@ -646,8 +646,9 @@ func (w *Web) hSettings(rw http.ResponseWriter, r *http.Request) {
 		}
 	case "general":
 		var in struct {
-			WebPort int `json:"webPort"`
-			LogDays int `json:"logDays"`
+			WebPort  int   `json:"webPort"`
+			LogDays  int   `json:"logDays"`
+			AutoSave *bool `json:"autoSaveCallers"`
 		}
 		if verr = json.Unmarshal(req.Data, &in); verr == nil {
 			if in.WebPort < 80 || in.WebPort > 65535 {
@@ -657,6 +658,9 @@ func (w *Web) hSettings(rw http.ResponseWriter, r *http.Request) {
 				verr = errors.New("Keep log files between 7 and 3650 days.")
 			}
 			next.WebPort, next.LogDays = in.WebPort, in.LogDays
+			if in.AutoSave != nil {
+				next.NoAutoSaveCallers = !*in.AutoSave
+			}
 		}
 	default:
 		verr = errors.New("unknown section")

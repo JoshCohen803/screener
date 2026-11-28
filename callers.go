@@ -256,6 +256,36 @@ func (c *CallerStore) SaveEntry(e DirEntry, oldNumber string) error {
 	return c.writeDirLocked()
 }
 
+// AutoSave keeps a finished call's name, location and point with its number, so they show up
+// next time. It only saves when a name was typed. A saved caller keeps its flag and block, and
+// keeps its note when the point is empty. It reports whether anything changed.
+func (c *CallerStore) AutoSave(number, name, location, point string) (bool, error) {
+	number, name, location, point = clean(number, 40), clean(name, 80), clean(location, 80), clean(point, 300)
+	k := numKey(number)
+	if len(k) < 3 || name == "" || name == "LINE TEST" || name == "TEST CALL" {
+		return false, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.dir[k]
+	if !ok {
+		e = DirEntry{Number: number}
+	}
+	n := e
+	n.Name = name
+	if location != "" {
+		n.Location = location
+	}
+	if point != "" {
+		n.Note = point
+	}
+	if ok && n == e {
+		return false, nil
+	}
+	c.dir[k] = n
+	return true, c.writeDirLocked()
+}
+
 func (c *CallerStore) DeleteEntry(number string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
