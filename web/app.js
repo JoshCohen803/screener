@@ -53,6 +53,7 @@ function toast(m, bad) {
 /* ---------------- session / login ---------------- */
 async function checkSession() {
   try { S.session = await api('/api/session'); } catch (e) { setTimeout(checkSession, 3000); return; }
+  applyAccent(S.session.accent || '');
   $('#adminPill').hidden = !S.session.admin;
   if (!S.session.screenOK) { showLogin(); return; }
   $('#loginHost').innerHTML = '';
@@ -88,6 +89,7 @@ function connect() {
     const snap = JSON.parse(ev.data);
     S.offset = snap.now - Date.now();
     S.snap = snap;
+    applyAccent(snap.accent || '');
     S.disconnected = false;
     for (const a of snap.alerts || []) {
       if (a.id > S.seenAlert) { if (!S.firstSnap) toast(a.text, true); S.seenAlert = a.id; }
@@ -222,7 +224,7 @@ PR.lines = () => {
     const mid = l.state === 'idle'
       ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
       : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span>`;
-    const icons = lineIcons() ? `<span class="ldev">${(l.state === 'ringing' || l.state === 'held' || l.state === 'connected') ? [['handset', icoHs, 'Handset'], ['device1', icoBoard, 'Device 1']].map(([d, ico, nm]) => `<span class="ldv ${l.state === 'connected' && l.device === d ? 'on' : ''}" role="button" tabindex="0" data-mv="${l.n}:${d}" title="${l.state === 'connected' && l.device === d ? 'Hold' : 'Put on ' + nm}" aria-label="Line ${l.n}: ${nm}">${ico}</span>`).join('') : ''}</span>` : '';
+    const icons = lineIcons() ? `<span class="ldev">${[['handset', icoHs, 'Handset'], ['device1', icoBoard, 'Device 1']].map(([d, ico, nm]) => (l.state === 'ringing' || l.state === 'held' || l.state === 'connected') ? `<span class="ldv ${l.state === 'connected' && l.device === d ? 'on' : ''}" role="button" tabindex="0" data-mv="${l.n}:${d}" title="${l.state === 'connected' && l.device === d ? 'Hold' : 'Put on ' + nm}" aria-label="Line ${l.n}: ${nm}">${ico}</span>` : `<span class="ldv off" aria-hidden="true" title="${nm} (when this line has a call)">${ico}</span>`).join('')}</span>` : '';
     return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''} ${lineIcons() ? 'withdev' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}">
       <span class="n">${l.n}</span><span class="mid">${mid}</span>${icons}
       <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(l.number)}</span></span>
@@ -509,7 +511,8 @@ $('#tb-tools').onclick = () => {
       { label: 'Logins...', disabled: !admin, hint: need, run: () => openLogins() },
       { label: 'Config/log files...', disabled: !admin, hint: need, run: () => openLogs() },
       { label: 'Settings backup...', disabled: !admin, hint: need, run: () => openBackup() },
-      { label: 'Updates...', disabled: !admin, hint: need, run: () => openUpdates() }
+      { label: 'Updates...', disabled: !admin, hint: need, run: () => openUpdates() },
+      { label: 'Accent colour...', disabled: !admin, hint: need, run: () => openAccent() }
     ] },
     admin ? { label: 'Disable Admin', run: () => $('#lockAdmin').click() } : { label: 'Enable Admin', run: () => openEnableAdmin() },
     '-',
@@ -524,6 +527,110 @@ $('#tb-tools').onclick = () => {
     { label: 'About...', run: () => openAbout() }
   ]);
 };
+
+/* ---------------- accent colour ---------------- */
+const ACCENT_DEFAULT = '#2458c6';
+function hexToHsl(h) {
+  const r = parseInt(h.slice(1, 3), 16) / 255, g = parseInt(h.slice(3, 5), 16) / 255, b = parseInt(h.slice(5, 7), 16) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  let hh = 0, ss = 0;
+  if (d) {
+    ss = d / (1 - Math.abs(2 * l - 1));
+    hh = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    hh = (hh * 60 + 360) % 360;
+  }
+  return [hh, ss, l];
+}
+function hslToHex(h, s, l) {
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return '#' + [r, g, b].map(v => Math.round((v + m) * 255).toString(16).padStart(2, '0')).join('');
+}
+function lum(hex) {
+  const f = i => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(1) + 0.7152 * f(3) + 0.0722 * f(5);
+}
+// The accent colour drives buttons, tabs, highlights and the toolbar. Line state colours
+// (ringing, on air, hold, handset) never change.
+function accentVars(hex) {
+  const [h, s] = hexToHsl(hex);
+  const cl = (v, a, b) => Math.min(b, Math.max(a, v));
+  let acc = hex, [, , l] = hexToHsl(hex);
+  for (let ll = l; lum(acc) > 0.18 && ll > 0.05; ll -= 0.02) acc = hslToHex(h, s, ll); // white text stays readable
+  const lightV = { '--accent': acc, '--accent-soft': hslToHex(h, cl(s, 0, 0.7), 0.93), '--on-accent': '#ffffff',
+    '--brand': hslToHex(h, cl(s, 0, 0.68), 0.28), '--brand-2': hslToHex(h, cl(s, 0, 0.66), 0.36) };
+  const darkV = { '--accent': hslToHex(h, cl(s, 0, 1), cl(l, 0.62, 0.75)), '--accent-soft': hslToHex(h, cl(s, 0, 0.42), 0.19), '--on-accent': '#0c1117',
+    '--brand': hslToHex(h, cl(s, 0, 0.62), 0.22), '--brand-2': hslToHex(h, cl(s, 0, 0.6), 0.29) };
+  const css = v => Object.entries(v).map(([k, x]) => k + ':' + x).join(';');
+  return `:root{${css(lightV)}}@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){${css(darkV)}}}:root[data-theme="dark"]{${css(darkV)}}`;
+}
+function applyAccent(hex) {
+  hex = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex.toLowerCase() : '';
+  if (S.accentShown === hex) return;
+  S.accentShown = hex;
+  let st = document.getElementById('accent-css');
+  if (!hex) { if (st) st.remove(); return; }
+  if (!st) { st = document.createElement('style'); st.id = 'accent-css'; document.head.appendChild(st); }
+  st.textContent = accentVars(hex);
+}
+function openAccent() {
+  const saved = (S.snap && S.snap.accent) || '';
+  let cur = saved || ACCENT_DEFAULT;
+  let [h, sat, l] = hexToHsl(cur);
+  const swatches = ['#2458c6', '#0b7fab', '#0f8a7e', '#2f8a3a', '#7a8a10', '#c27c0e', '#c4501a', '#c0262d', '#b8236e', '#7b3fc4', '#4b4fc4', '#4a5563'];
+  modal('Accent colour', `<p class="small muted" style="margin:0 0 10px">Changes buttons, tabs, highlights and the toolbar on every screen. Line colours (ringing, on air, hold) don't change.</p>
+    <div class="acc-wrap">
+      <div class="acc-wheel" id="acc-wheel" role="slider" tabindex="0" aria-label="Colour wheel: arrow keys change the colour" aria-valuetext=""><canvas id="acc-cv" width="440" height="440"></canvas><span class="acc-dot" id="acc-dot"></span></div>
+      <div class="acc-side">
+        <div class="acc-prev" id="acc-prev"><span class="btn primary" style="pointer-events:none">Button</span><span class="acc-tb">Toolbar</span></div>
+        <label for="acc-l" class="small">Brightness</label><input type="range" id="acc-l" min="20" max="70" value="${Math.round(l * 100)}">
+        <label for="acc-hex" class="small">Colour code</label><input type="text" id="acc-hex" class="mono" maxlength="7" value="${cur}">
+        <div class="acc-sw">${swatches.map(c => `<button type="button" class="acc-s" data-c="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}</div>
+      </div>
+    </div><div class="err-text" id="acc-err"></div>`,
+    '<button class="btn" id="acc-reset">Standard blue</button><button class="btn" id="acc-cancel">Cancel</button><button class="btn primary" id="acc-go">Save</button>', true);
+  const cv = $('#acc-cv'), ctx = cv.getContext('2d'), R = cv.width / 2;
+  const img = ctx.createImageData(cv.width, cv.height);
+  for (let y = 0; y < cv.height; y++) for (let x = 0; x < cv.width; x++) {
+    const dx = x - R, dy = y - R, d = Math.hypot(dx, dy) / R, i = (y * cv.width + x) * 4;
+    if (d > 1) { img.data[i + 3] = 0; continue; }
+    const hx = hslToHex((Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360, d, 0.5);
+    img.data[i] = parseInt(hx.slice(1, 3), 16); img.data[i + 1] = parseInt(hx.slice(3, 5), 16); img.data[i + 2] = parseInt(hx.slice(5, 7), 16);
+    img.data[i + 3] = d > 0.985 ? Math.round((1 - d) / 0.015 * 255) : 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const show = (fromHex) => {
+    if (!fromHex) cur = hslToHex(h, sat, l);
+    applyAccent(cur);
+    $('#acc-hex').value = cur; $('#acc-l').value = Math.round(l * 100);
+    const a = h * Math.PI / 180, dot = $('#acc-dot');
+    dot.style.left = (50 + Math.cos(a) * sat * 50) + '%'; dot.style.top = (50 + Math.sin(a) * sat * 50) + '%';
+    dot.style.background = cur;
+    $('#acc-wheel').setAttribute('aria-valuetext', cur);
+  };
+  const setHex = hx => { cur = hx.toLowerCase(); [h, sat, l] = hexToHsl(cur); l = Math.min(0.7, Math.max(0.2, l)); show(true); };
+  const pick = e => {
+    const r = cv.getBoundingClientRect(), dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2;
+    h = (Math.atan2(dy, dx) * 180 / Math.PI + 360) % 360; sat = Math.min(1, Math.hypot(dx, dy) / (r.width / 2)); show();
+  };
+  const wh = $('#acc-wheel');
+  wh.addEventListener('pointerdown', e => { wh.setPointerCapture(e.pointerId); pick(e); wh.onpointermove = pick; });
+  wh.addEventListener('pointerup', () => { wh.onpointermove = null; });
+  wh.addEventListener('keydown', e => {
+    const k = { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, 0.05], ArrowDown: [0, -0.05] }[e.key];
+    if (!k) return; e.preventDefault(); h = (h + k[0] + 360) % 360; sat = Math.min(1, Math.max(0, sat + k[1])); show();
+  });
+  $('#acc-l').oninput = e => { l = +e.target.value / 100; show(); };
+  $('#acc-hex').onchange = e => { const v = e.target.value.trim(); if (/^#?[0-9a-f]{6}$/i.test(v)) setHex(v[0] === '#' ? v : '#' + v); else $('#acc-err').textContent = 'Use a code like #2458c6.'; };
+  document.querySelectorAll('.acc-s').forEach(b => b.onclick = () => setHex(b.dataset.c));
+  const revert = () => applyAccent(saved);
+  $('#acc-cancel').onclick = () => { revert(); closeModal(); };
+  const save = async v => { try { await api('/api/admin/settings', { section: 'accent', data: { accent: v } }); if (S.snap) S.snap.accent = v; applyAccent(v); closeModal(); toast('Accent colour saved'); } catch (e) { $('#acc-err').textContent = e.message; } };
+  $('#acc-go').onclick = () => save(cur === ACCENT_DEFAULT ? '' : cur);
+  $('#acc-reset').onclick = () => save('');
+  const host = $('#modalHost'); const obs = new MutationObserver(() => { if (!$('#acc-wheel')) { obs.disconnect(); applyAccent((S.snap && S.snap.accent) || ''); } }); obs.observe(host, { childList: true, subtree: true });
+  show(true);
+}
 
 /* ---------------- modals ---------------- */
 function modal(title, body, buttons, big) {

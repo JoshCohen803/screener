@@ -3,6 +3,18 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## 0.2.5 (2026-11-28)
+
+**New**
+- **Accent colour** (Tools > Admin > Accent colour). Pick a colour on the colour wheel, click a
+  swatch or type a colour code. Buttons, tabs, highlights and the toolbar change on every screen.
+  *Standard blue* puts it back. Line colours (ringing, on air, hold) never change.
+
+**Changed**
+- **Device buttons show on every line.** Before, they only appeared while a line had a call.
+  On an empty line they're greyed out. When a call is there, click the headset or board icon to
+  send it to the Handset or Device 1.
+
 ## 0.2.4 (2026-11-28)
 
 **Install this one with Screener-Setup-0.2.4.exe** (not from Admin > Updates). After that,

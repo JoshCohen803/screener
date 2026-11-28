@@ -31,6 +31,8 @@ type session struct {
 	expires time.Time
 }
 
+var accentRe = regexp.MustCompile(`^#[0-9a-f]{6}$`)
+
 var roleNames = map[string]string{"host": "Host", "screener": "Screener", "admin": "Admin"}
 
 type chatMsg struct {
@@ -299,6 +301,7 @@ func (w *Web) hSession(rw http.ResponseWriter, r *http.Request) {
 		"adminSet": st.AdminHash != "",
 		"local":    isLocal(r),
 		"version":  Version,
+		"accent":   st.Accent,
 	})
 }
 
@@ -661,6 +664,17 @@ func (w *Web) hSettings(rw http.ResponseWriter, r *http.Request) {
 			if in.AutoSave != nil {
 				next.NoAutoSaveCallers = !*in.AutoSave
 			}
+		}
+	case "accent":
+		var in struct {
+			Accent string `json:"accent"`
+		}
+		if verr = json.Unmarshal(req.Data, &in); verr == nil {
+			in.Accent = strings.ToLower(strings.TrimSpace(in.Accent))
+			if in.Accent != "" && !accentRe.MatchString(in.Accent) {
+				verr = errors.New("Pick a colour.")
+			}
+			next.Accent = in.Accent
 		}
 	default:
 		verr = errors.New("unknown section")
