@@ -4,8 +4,8 @@
 set -e
 cd "$(dirname "$0")/.."
 VERSION=$(grep -o 'Version = "[^"]*"' paths.go | cut -d'"' -f2)
-FSX=${FSX:-/tmp/claude-0/fs/x/FreeSWITCH}
-MSI=${MSI:-/tmp/claude-0/fs/FreeSWITCH-1.10.12-Release-x64.msi}
+FSX=${FSX:-/tmp/fs/x/FreeSWITCH}
+MSI=${MSI:-/tmp/fs/FreeSWITCH-1.10.12-Release-x64.msi}
 ST=build/stage
 rm -rf "$ST" && mkdir -p "$ST/engine/mod" "$ST/licenses"
 UPDATE_REPO=${UPDATE_REPO:-JoshCohen803/screener}
