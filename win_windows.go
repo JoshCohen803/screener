@@ -193,7 +193,12 @@ func launch(path string, args ...string) error {
 	return c.Start()
 }
 
-func openURLWindow(url string) {
+// openURLWindow opens the screen as an app window (no address bar). Edge or Chrome gets its own
+// profile folder so the window belongs to a browser process of its own; the window keeper
+// (docked mode) uses that process to find the window. Returns that process id, or 0.
+func openURLWindow(url string) int {
+	profile := filepath.Join(os.Getenv("LocalAppData"), "Screener", "Browser")
+	_ = os.MkdirAll(profile, 0o755)
 	cands := []string{
 		filepath.Join(os.Getenv("ProgramFiles(x86)"), `Microsoft\Edge\Application\msedge.exe`),
 		filepath.Join(os.Getenv("ProgramFiles"), `Microsoft\Edge\Application\msedge.exe`),
@@ -203,10 +208,16 @@ func openURLWindow(url string) {
 	}
 	for _, b := range cands {
 		if fileExists(b) {
-			if launch(b, "--app="+url, "--start-maximized") == nil {
-				return
+			c := exec.Command(b, "--app="+url, "--start-maximized", "--user-data-dir="+profile,
+				"--no-first-run", "--no-default-browser-check")
+			c.Dir = filepath.Dir(b)
+			if c.Start() == nil {
+				pid := c.Process.Pid
+				_ = c.Process.Release()
+				return pid
 			}
 		}
 	}
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	return 0
 }

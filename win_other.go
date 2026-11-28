@@ -27,4 +27,8 @@ func messageBox(text, title string, flags uint32) int32 {
 
 func launch(path string, args ...string) error { return exec.Command(path, args...).Start() }
 
-func openURLWindow(url string) { fmt.Println("Open", url) }
+func openURLWindow(url string) int { fmt.Println("Open", url); return 0 }
+
+func runWindowKeeper(pid, port int) {}
+
+func startWindowKeeper(pid, port int) {}

@@ -69,6 +69,8 @@ FunctionEnd
   Sleep 1500
   nsExec::ExecToLog 'taskkill /F /IM FreeSwitchConsole.exe'
   Pop $0
+  nsExec::ExecToLog 'taskkill /F /IM ScreenerWindow.exe'
+  Pop $0
   Sleep 500
 !macroend
 
@@ -201,6 +203,10 @@ Section "Uninstall"
   RMDir /r "$SMPROGRAMS\Screener"
   RMDir /r "$APPDATA\Screener"
   RMDir /r "$INSTDIR"
+  ; The window keeper and Screener's own browser profile (docked mode), for this Windows user.
+  SetShellVarContext current
+  RMDir /r "$LOCALAPPDATA\Screener"
+  SetShellVarContext all
   DeleteRegKey HKLM "${UNKEY}"
   MessageBox MB_ICONINFORMATION "Screener has been removed."
 SectionEnd

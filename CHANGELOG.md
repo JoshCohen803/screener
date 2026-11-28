@@ -3,6 +3,21 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## 0.3.4 (2026-11-28)
+
+**New**
+- **Docked mode.** A small arrow button at the top right (next to the power button) docks the
+  Screener window to the top of the screen. Windows then keeps that strip for Screener, the
+  same way it keeps space for the taskbar: maximised windows and new windows open below it, and
+  Screener stays on top. Pick Small, Medium or Large. While docked, Screener shows a compact
+  view: the toolbar and a strip of lines. Click the arrow again to change the size or undock.
+  The button only shows on the Screener PC itself, in the window opened from the Screener
+  shortcut. Docking is remembered, so the window docks again next time it's opened.
+
+**Changed**
+- The Screener shortcut now opens the window with its own browser profile, so you'll need to
+  sign in once more after updating.
+
 ## 0.3.3 (2026-11-28)
 
 **New**

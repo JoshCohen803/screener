@@ -106,10 +106,13 @@ type Settings struct {
 
 	// Accent is the screen's accent colour (#rrggbb); empty means the standard blue.
 	Accent string `json:"accent"`
-	// Style is the screen's look: "" (Classic) or "studio".
+	// Style is the screen's look: "" (Classic), "studio", "tiles" or "desk".
 	Style string `json:"style"`
 	// LogoVer changes each time the station logo (data folder, public/logo) is replaced; 0 = none.
 	LogoVer int64 `json:"logoVer"`
+	// Dock = the Screener window on this PC is docked to the top of the screen:
+	// "" (not docked), "small", "medium" or "large".
+	Dock string `json:"dock,omitempty"`
 
 	// PhonesOff = the phone engine is stopped on purpose (for example so other phone software
 	// can use the SIP ports). A fresh install starts this way.

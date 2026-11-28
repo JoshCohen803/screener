@@ -12,6 +12,7 @@ const store = {
 /* ---------------- state ---------------- */
 const PANELS = { lines: 'Lines', devices: 'Devices', details: 'Call Details', chat: 'Chat', log: 'Call Log', directory: 'Saved Callers', clock: 'Clock' };
 const DESK_LAYOUT = { zones: { L1: { tabs: ['lines'], active: 'lines' }, L2: { tabs: ['devices'], active: 'devices' }, R1: { tabs: ['details', 'log', 'directory'], active: 'details' }, R2: { tabs: ['chat', 'clock'], active: 'chat' } }, colL: 72, rowL: 76, rowR: 54, locked: false };
+const DOCKED_LAYOUT = { zones: { L1: { tabs: ['lines'], active: 'lines' }, L2: { tabs: ['devices'], active: 'devices' }, R1: { tabs: ['details'], active: 'details' }, R2: { tabs: ['chat', 'log', 'directory', 'clock'], active: 'chat' } }, colL: 42, rowL: 64, rowR: 62, locked: true };
 const DEFAULT_LAYOUT = { zones: { L1: { tabs: ['lines'], active: 'lines' }, L2: { tabs: ['devices'], active: 'devices' }, R1: { tabs: ['details'], active: 'details' }, R2: { tabs: ['chat', 'log', 'directory', 'clock'], active: 'chat' } }, colL: 42, rowL: 64, rowR: 62, locked: false };
 const S = {
   snap: null, offset: 0, session: null,
@@ -57,12 +58,47 @@ function toast(m, bad) {
 async function checkSession() {
   try { S.session = await api('/api/session'); } catch (e) { setTimeout(checkSession, 3000); return; }
   applyAccent(S.session.accent || ''); applyStyle(S.session.style || ''); applyLogo(S.session.logoVer || 0);
-  renderUserPill();
+  renderUserPill(); applyDock();
   if (S.session.setup) { stopLive(); if (!$('#setupForm')) showSetup(); return; }
   if (!S.session.screenOK) { stopLive(); if (!$('#loginForm')) showLogin(); return; }
   $('#loginHost').innerHTML = '';
   connect();
 }
+/* ---- docked mode: the window keeper on this PC docks the window to the top of the screen ---- */
+const DOCK_SIZES = [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']];
+function applyDock() {
+  const ss = S.session || {};
+  const b = $('#tb-dock');
+  b.hidden = !(ss.local && ss.dockable && ss.screenOK);
+  b.classList.toggle('on', !!ss.dock);
+  b.title = ss.dock ? 'Docked to the top of the screen (click to undock or change size)' : 'Dock to the top of the screen';
+  // Compact view only in the docked (short) window, not in other browser windows on this PC.
+  const compact = !!(ss.local && ss.dock && ss.screenOK) && window.innerHeight < 480;
+  if (compact === !!S.compact) return;
+  if (compact) { S.layoutBeforeDock = S.layout; S.compact = true; S.layout = JSON.parse(JSON.stringify(DOCKED_LAYOUT)); }
+  else { S.compact = false; S.layout = S.layoutBeforeDock || fixLayout(store.get('ps-layout', null)); S.layoutBeforeDock = null; }
+  document.documentElement.classList.toggle('compact', compact);
+  renderDock();
+}
+async function setDock(d) {
+  try { const r = await api('/api/dock', { dock: d }); S.session.dock = r.dock; applyDock(); toast(d ? 'Docked to the top of the screen' : 'Undocked'); } catch (e) { toast(e.message, true); }
+}
+function openDockMenu() {
+  const cur = (S.session || {}).dock || '';
+  openMenu($('#tb-dock'), [
+    ...DOCK_SIZES.map(([k, nm]) => ({ label: (cur === k ? '✓ ' : '') + (cur ? 'Size: ' : 'Dock to top: ') + nm, run: () => setDock(k) })),
+    ...(cur ? ['-', { label: 'Undock', run: () => setDock('') }] : [])
+  ]);
+}
+async function pollDock() {
+  const ss = S.session;
+  if (ss && ss.local && ss.screenOK) {
+    try { const r = await api('/api/dock'); ss.dock = r.dock; ss.dockable = r.dockable; applyDock(); } catch (e) {}
+  }
+}
+setInterval(pollDock, 4000);
+window.addEventListener('resize', () => applyDock());
+
 function renderUserPill() {
   const ss = S.session || {}, pill = $('#userPill');
   pill.hidden = !ss.user;
@@ -186,7 +222,7 @@ function renderBanners() {
 
 /* ---- dock ---- */
 function zoneOf(p) { return Object.keys(S.layout.zones).find(z => S.layout.zones[z].tabs.includes(p)); }
-function saveLayout() { store.set('ps-layout', S.layout); }
+function saveLayout() { if (!S.compact) store.set('ps-layout', S.layout); }
 function applySplits() {
   const d = $('#dock');
   d.style.setProperty('--colL', S.layout.colL + '%');
@@ -555,6 +591,7 @@ function canControl() {
   const ss = S.session || {};
   return !!ss.host;
 }
+$('#tb-dock').onclick = () => openDockMenu();
 $('#tb-power').onclick = () => {
   const s = S.snap || {}; const ok = canControl(); const hint = ok ? '' : 'Host or Admin';
   openMenu($('#tb-power'), [
@@ -568,7 +605,7 @@ $('#tb-power').onclick = () => {
 
 /* ---------------- menus ---------------- */
 function closeMenu() { $('#menuHost').innerHTML = ''; }
-document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power') && !e.target.closest('#userPill') && !e.target.closest('#tb-lines')) closeMenu(); });
+document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power') && !e.target.closest('#tb-dock') && !e.target.closest('#userPill') && !e.target.closest('#tb-lines')) closeMenu(); });
 function openMenu(anchor, items) {
   const r = anchor.getBoundingClientRect();
   const host = $('#menuHost');
@@ -699,11 +736,12 @@ function applyStyle(st) {
   const prev = S.styleShown === undefined ? store.get('ps-style', '') : S.styleShown;
   S.styleShown = st;
   // The Desk look has its own panel layout. Keep the old layout and put it back when leaving Desk.
+  const setReal = l => { if (S.compact) { S.layoutBeforeDock = l; store.set('ps-layout', l); } else { S.layout = l; saveLayout(); setTimeout(renderDock); } };
   if (st === 'desk' && prev !== 'desk') {
-    try { store.set('ps-layout-prev', S.layout); } catch (e) {}
-    S.layout = JSON.parse(JSON.stringify(DESK_LAYOUT)); saveLayout(); setTimeout(renderDock);
+    try { store.set('ps-layout-prev', S.compact ? S.layoutBeforeDock : S.layout); } catch (e) {}
+    setReal(JSON.parse(JSON.stringify(DESK_LAYOUT)));
   } else if (prev === 'desk' && st !== 'desk') {
-    S.layout = fixLayout(store.get('ps-layout-prev', null)); saveLayout(); setTimeout(renderDock);
+    setReal(fixLayout(store.get('ps-layout-prev', null)));
   }
   if (st) document.documentElement.dataset.style = st; else delete document.documentElement.dataset.style;
   try { store.set('ps-style', st); } catch (e) {}

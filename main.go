@@ -40,6 +40,13 @@ func main() {
 		app.Stop()
 	case "open":
 		openScreen()
+	case "keeper":
+		// ScreenerWindow.exe keeper <browser pid> <screen port>
+		if len(os.Args) == 4 {
+			pid, _ := strconv.Atoi(os.Args[2])
+			port, _ := strconv.Atoi(os.Args[3])
+			runWindowKeeper(pid, port)
+		}
 	case "phones-off":
 		phonesOff()
 	case "phones-on":
@@ -137,7 +144,10 @@ func waitFor(port int, d time.Duration, ok func(localStatus) bool) (localStatus,
 
 func openScreen() {
 	pi := readPublic()
-	openURLWindow(fmt.Sprintf("http://localhost:%d/", pi.Port))
+	pid := openURLWindow(fmt.Sprintf("http://localhost:%d/", pi.Port))
+	if pid != 0 {
+		startWindowKeeper(pid, pi.Port) // docked mode
+	}
 }
 
 func notRunningMsg() {

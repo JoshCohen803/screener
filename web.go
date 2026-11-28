@@ -59,6 +59,8 @@ type Web struct {
 	sess  map[string]*session
 	fails map[string][]time.Time
 
+	keeperSeen time.Time // last time the window keeper on this PC asked for the dock setting
+
 	chatMu   sync.Mutex
 	chat     []chatMsg
 	chatSubs map[chan chatMsg]struct{}
@@ -111,6 +113,8 @@ func NewWeb(a *App) *Web {
 	w.mux.HandleFunc("/api/control/reconnect", w.control(w.hReconnect))
 	w.mux.HandleFunc("/api/local/status", w.local(w.hLocalStatus))
 	w.mux.HandleFunc("/api/local/phones-off", w.local(w.hPhonesOff))
+	w.mux.HandleFunc("/api/local/dock", w.local(w.hKeeperDock))
+	w.mux.HandleFunc("/api/dock", w.screen(w.local(w.hDock)))
 	return w
 }
 
@@ -348,6 +352,8 @@ func (w *Web) hSession(rw http.ResponseWriter, r *http.Request) {
 		"accent":   st.Accent,
 		"style":    st.Style,
 		"logoVer":  st.LogoVer,
+		"dockable": isLocal(r) && w.keeperAlive(),
+		"dock":     st.Dock,
 		"user":     "", "role": "", "admin": false, "host": false, "device1": false,
 	}
 	if a != nil {
@@ -1482,4 +1488,57 @@ func (w *Web) hTestRecordings(rw http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name > out[j].Name })
 	writeJSON(rw, out)
+}
+
+// ---------- docked mode ----------
+// The service can't move windows (it runs outside the desktop), so "Screener.exe open" keeps
+// running next to the Screener window as a small "window keeper". It asks for the dock setting
+// twice a second and docks or undocks the window. The dock button only shows on this PC, while
+// the keeper is running.
+
+var dockHeights = map[string]int{"small": 190, "medium": 260, "large": 360}
+
+func (w *Web) keeperAlive() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return time.Since(w.keeperSeen) < 5*time.Second
+}
+
+// hKeeperDock: GET from the window keeper. Returns the dock setting and its height in pixels
+// (at 100% Windows scaling).
+func (w *Web) hKeeperDock(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	w.keeperSeen = time.Now()
+	w.mu.Unlock()
+	d := w.app.settings.Get().Dock
+	writeJSON(rw, map[string]any{"dock": d, "height": dockHeights[d]})
+}
+
+// hDock: POST {dock} from the screen on this PC.
+func (w *Web) hDock(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(rw, map[string]any{"dock": w.app.settings.Get().Dock, "dockable": w.keeperAlive()})
+		return
+	}
+	var req struct {
+		Dock string `json:"dock"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(rw, 400, "bad request")
+		return
+	}
+	if _, ok := dockHeights[req.Dock]; !ok && req.Dock != "" {
+		writeErr(rw, 400, "bad request")
+		return
+	}
+	if err := w.app.settings.Update(func(s *Settings) { s.Dock = req.Dock }); err != nil {
+		writeErr(rw, 500, err.Error())
+		return
+	}
+	if req.Dock == "" {
+		w.app.log.User("Screener window undocked")
+	} else {
+		w.app.log.User("Screener window docked to the top of the screen (%s)", req.Dock)
+	}
+	writeJSON(rw, map[string]any{"ok": true, "dock": req.Dock})
 }
