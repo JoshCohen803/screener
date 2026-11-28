@@ -79,8 +79,8 @@ type LocationSettings struct {
 }
 
 type Settings struct {
-	Version   int    `json:"version"`
-	WebPort   int    `json:"webPort"`
+	Version int `json:"version"`
+	WebPort int `json:"webPort"`
 	// Before 0.3.0: one Admin password and optional shared Host/Screener passwords. The Admin
 	// password becomes the built-in "admin" user; the shared ones are no longer used.
 	AdminHash    string `json:"adminHash,omitempty"`
