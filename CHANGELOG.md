@@ -3,6 +3,20 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## 0.3.1 (2026-11-28)
+
+**New**
+- **Open or close a whole SIP account.** Above the lines there's a button for each account
+  (for example *Callers, lines 1-4*). Click it to close or open all of that account's lines at
+  once. New callers to a closed account get a busy signal, and calls already on the lines aren't
+  touched. Right-click a line for the same choice, or to close just that one line.
+- **Studio look.** Tools > Admin > *Look and accent colour* lets you pick between Classic (as
+  before) and Studio, a dark console look where lines have a coloured edge instead of a solid
+  colour. Applies to every screen, and works with any accent colour.
+
+**Removed**
+- *Test calls* in the Admin menu. The *Line test* (the beep check of hold and Device 1) stays.
+
 ## 0.3.0 (2026-11-28)
 
 **New: everyone signs in**

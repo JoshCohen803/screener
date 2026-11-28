@@ -341,3 +341,87 @@ input[type=range]{accent-color:var(--accent)}
 .login .field{display:grid;gap:4px}
 .login input{padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-size:15px}
 .chip.user{cursor:pointer;background:rgba(255,255,255,.14);color:var(--on-brand);border:1px solid rgba(255,255,255,.35)}
+.acctbar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.acct{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel-2);border-radius:999px;padding:4px 12px;font-size:12.5px;color:var(--fg)}
+.acct span{color:var(--muted)}
+.acct .st{font-weight:700;color:var(--live)}
+.acct.closed{border-color:var(--ban)}
+.acct.closed .st,.acct.part .st{color:var(--ban)}
+
+/* ======== Studio style (Admin > Look). A dark console look: tiles with a coloured edge
+   instead of solid colour fills. Same layout and features as Classic. ======== */
+html[data-style="studio"]:root{
+  --bg:#0f1216; --panel:#181c22; --panel-2:#1f242b; --idle:#1c2128; --line:#2b323b; --fg:#e9eef3; --muted:#8e9aa8;
+  --live:#22b363; --hs:#4b8bff; --hold:#f0b445; --ring:#ff4d3d; --ring-hi:#ff9a3d; --warn:#f0b445; --ban:#ff5b4d;
+  --shadow:0 12px 32px rgba(0,0,0,.55); color-scheme:dark;
+  --st-soft:color-mix(in srgb,var(--accent) 22%,transparent);
+  --sans:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+}
+html[data-style="studio"] body{background:radial-gradient(1200px 600px at 20% -10%,#1a2029 0%,var(--bg) 60%) fixed}
+html[data-style="studio"] .toolbar-wrap{background:#14181d;border-bottom:2px solid var(--accent);color:var(--fg)}
+html[data-style="studio"] .toolbar{gap:4px;padding-block:7px}
+html[data-style="studio"] .tb{display:flex;align-items:center;gap:7px;min-width:0;padding:7px 14px;border-radius:999px;font-size:13px;font-weight:600;background:#1d232a;border:1px solid var(--line)}
+html[data-style="studio"] .tb svg{width:18px;height:18px}
+html[data-style="studio"] .tb:hover{background:var(--st-soft);border-color:var(--accent)}
+html[data-style="studio"] .tb-sep{background:var(--line)}
+html[data-style="studio"] .tb.pwr{padding:7px 9px}
+html[data-style="studio"] .chip{border-color:var(--line);background:#1d232a}
+html[data-style="studio"] .chip.ok{background:color-mix(in srgb,var(--live) 25%,transparent);border-color:var(--live);color:#c9f5db}
+html[data-style="studio"] .chip.bad{background:color-mix(in srgb,var(--ring) 30%,transparent);border-color:var(--ring)}
+html[data-style="studio"] .chip.user{background:var(--st-soft);border-color:var(--accent);color:var(--fg)}
+html[data-style="studio"] .wordmark{color:var(--fg)}
+html[data-style="studio"] .dock{gap:0}
+html[data-style="studio"] .zone{border:0;border-radius:16px;background:var(--panel);box-shadow:var(--shadow)}
+html[data-style="studio"] .ztabs{background:transparent;border-bottom:0;padding:8px 8px 0;gap:4px;min-height:44px}
+html[data-style="studio"] .zt{border:0;border-radius:999px;padding:0 6px 0 14px;font-size:13px;background:transparent}
+html[data-style="studio"] .zt[aria-selected="true"]{background:var(--st-soft);color:var(--fg);box-shadow:inset 0 0 0 1px var(--accent)}
+html[data-style="studio"] .split:hover,html[data-style="studio"] .split.active{background:var(--st-soft)}
+html[data-style="studio"] .lines,html[data-style="studio"] .devices{gap:8px}
+html[data-style="studio"] .lb,html[data-style="studio"] .dv{border:1px solid var(--line);border-left:6px solid #3a434e;border-radius:12px;background:var(--idle);color:var(--fg)}
+html[data-style="studio"] .lb .n{border-right:0}
+html[data-style="studio"] .lb .n{font-size:18px}
+html[data-style="studio"] .lb .info,html[data-style="studio"] .lb .info .r1,html[data-style="studio"] .lb .ldev{border-color:var(--line)}
+html[data-style="studio"] .lb .mid{justify-items:start;text-align:left}
+html[data-style="studio"] .lb .mid .who{font-size:15px}
+html[data-style="studio"] .lb.live{background:color-mix(in srgb,var(--live) 20%,var(--idle));border-color:color-mix(in srgb,var(--live) 55%,transparent);border-left-color:var(--live);color:var(--fg)}
+html[data-style="studio"] .lb.hs{background:color-mix(in srgb,var(--hs) 20%,var(--idle));border-color:color-mix(in srgb,var(--hs) 55%,transparent);border-left-color:var(--hs);color:var(--fg)}
+html[data-style="studio"] .lb.hold{background:color-mix(in srgb,var(--hold) 16%,var(--idle));border-color:color-mix(in srgb,var(--hold) 50%,transparent);border-left-color:var(--hold)}
+html[data-style="studio"] .lb.hold .n{background:transparent;color:var(--hold)}
+html[data-style="studio"] .lb.ring{animation:st-ring .8s ease-in-out infinite;border-color:var(--ring);border-left-color:var(--ring);color:var(--fg)}
+@keyframes st-ring{0%,100%{background:color-mix(in srgb,var(--ring) 22%,var(--idle))}50%{background:color-mix(in srgb,var(--ring) 48%,var(--idle))}}
+@media (prefers-reduced-motion:reduce){html[data-style="studio"] .lb.ring{animation:none;background:color-mix(in srgb,var(--ring) 35%,var(--idle))}}
+html[data-style="studio"] .lb.live .n{color:var(--live)}
+html[data-style="studio"] .lb.hs .n{color:var(--hs)}
+html[data-style="studio"] .lb.ring .n{color:#ffb3aa}
+html[data-style="studio"] .lb.dialing{background:var(--st-soft);border-left-color:var(--accent)}
+html[data-style="studio"] .lb.dialing .n{background:transparent;color:var(--accent)}
+html[data-style="studio"] .lb.sel{outline:2px solid var(--accent);outline-offset:2px}
+html[data-style="studio"] .dv .ico{background:transparent;border-right:0}
+html[data-style="studio"] .dv.selected{outline:2px solid var(--accent);outline-offset:2px}
+html[data-style="studio"] .dv.busy-live{background:color-mix(in srgb,var(--live) 20%,var(--idle));border-left-color:var(--live);border-color:color-mix(in srgb,var(--live) 55%,transparent);color:var(--fg)}
+html[data-style="studio"] .dv.busy-hs{background:color-mix(in srgb,var(--hs) 20%,var(--idle));border-left-color:var(--hs);border-color:color-mix(in srgb,var(--hs) 55%,transparent);color:var(--fg)}
+html[data-style="studio"] .dv.busy-live .ico,html[data-style="studio"] .dv.busy-hs .ico{background:transparent}
+html[data-style="studio"] .dv .meter i{background:var(--live)}
+html[data-style="studio"] .btn{border-radius:999px}
+html[data-style="studio"] .btn.primary{background:var(--accent);border-color:var(--accent)}
+html[data-style="studio"] input,html[data-style="studio"] select,html[data-style="studio"] textarea{background:#12161b;border-color:var(--line);border-radius:10px}
+html[data-style="studio"] .modal{border-radius:18px;background:var(--panel);border:1px solid var(--line)}
+html[data-style="studio"] .menu{border-radius:12px;background:#1b2027;border-color:var(--line)}
+html[data-style="studio"] .acct{background:#1d232a}
+html[data-style="studio"] .msg.me,html[data-style="studio"] .chat .msg.me{background:var(--st-soft)}
+html[data-style="studio"] .banner.info{background:var(--st-soft)}
+html[data-style="studio"] .banner.warn{background:color-mix(in srgb,var(--hold) 18%,var(--panel))}
+html[data-style="studio"] .banner.err{background:color-mix(in srgb,var(--ring) 22%,var(--panel));color:#ffd7d3}
+html[data-style="studio"] .login{background:var(--bg)}
+html[data-style="studio"] .note.info{background:var(--st-soft)}
+html[data-style="studio"] .cd-flag,html[data-style="studio"] tbody tr:hover{background:var(--panel-2)}
+html[data-style="studio"] th{background:var(--panel)}
+.style-pick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.style-pick button{display:grid;gap:6px;text-align:left;border:2px solid var(--line);border-radius:12px;padding:10px;background:var(--panel-2)}
+.style-pick button[aria-pressed="true"]{border-color:var(--accent)}
+.style-pick .sw{height:46px;border-radius:8px;display:grid;gap:4px;padding:6px}
+.style-pick .sw i{display:block;border-radius:4px}
+.sw.classic{background:#e7ebf0}.sw.classic i{background:#2458c6;height:8px}.sw.classic i+i{background:#178a4c;height:14px}
+.sw.studio{background:#0f1216}.sw.studio i{background:#1c2128;border-left:4px solid #22b363;height:14px;border-radius:4px}.sw.studio i:first-child{height:8px;border-left-color:#4b8bff}
+.lines .lb{min-height:46px}
+html[data-style="studio"] .toast,html[data-style="studio"] #toast{background:#e9eef3;color:#0f1216}

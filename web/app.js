@@ -7,6 +7,8 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 };
 
+if (store.get('ps-style', '') === 'studio') document.documentElement.dataset.style = 'studio';
+
 /* ---------------- state ---------------- */
 const PANELS = { lines: 'Lines', devices: 'Devices', details: 'Call Details', chat: 'Chat', log: 'Call Log', directory: 'Saved Callers', clock: 'Clock' };
 const DEFAULT_LAYOUT = { zones: { L1: { tabs: ['lines'], active: 'lines' }, L2: { tabs: ['devices'], active: 'devices' }, R1: { tabs: ['details'], active: 'details' }, R2: { tabs: ['chat', 'log', 'directory', 'clock'], active: 'chat' } }, colL: 42, rowL: 64, rowR: 62, locked: false };
@@ -53,7 +55,7 @@ function toast(m, bad) {
 /* ---------------- session / login ---------------- */
 async function checkSession() {
   try { S.session = await api('/api/session'); } catch (e) { setTimeout(checkSession, 3000); return; }
-  applyAccent(S.session.accent || '');
+  applyAccent(S.session.accent || ''); applyStyle(S.session.style || '');
   renderUserPill();
   if (S.session.setup) { stopLive(); if (!$('#setupForm')) showSetup(); return; }
   if (!S.session.screenOK) { stopLive(); if (!$('#loginForm')) showLogin(); return; }
@@ -119,7 +121,7 @@ function connect() {
     const snap = JSON.parse(ev.data);
     S.offset = snap.now - Date.now();
     S.snap = snap;
-    applyAccent(snap.accent || '');
+    applyAccent(snap.accent || ''); applyStyle(snap.style || '');
     S.disconnected = false;
     for (const a of snap.alerts || []) {
       if (a.id > S.seenAlert) { if (!S.firstSnap) toast(a.text, true); S.seenAlert = a.id; }
@@ -250,7 +252,7 @@ PR.lines = () => {
   const p = $('#p-lines'); if (!p || !S.snap) return;
   const lines = S.snap.lines || [];
   if (!lines.length) { p.innerHTML = '<div class="zempty">No lines</div>'; return; }
-  p.innerHTML = `<div class="lines">${lines.map(l => {
+  p.innerHTML = acctBar(lines) + `<div class="lines">${lines.map(l => {
     const mid = l.state === 'idle'
       ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
       : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span>`;
@@ -260,6 +262,7 @@ PR.lines = () => {
       <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(l.number)}</span></span>
     </button>`;
   }).join('')}</div>`;
+  p.querySelectorAll('[data-acct]').forEach(b => b.onclick = () => acctMenu(b.dataset.acct, b));
   p.querySelectorAll('[data-mv]').forEach(x => {
     const go = e => { e.stopPropagation(); e.preventDefault(); if (S.dropArmed) return; const [n, d] = x.dataset.mv.split(':'); S.sel = +n; act('/api/line/click', { n: +n, device: d, move: true }); };
     x.onclick = go; x.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') go(e); };
@@ -429,7 +432,40 @@ function lineMenu(n, e) {
   if (waiting) items.push(l.queue ? { label: 'Remove from Next', run: () => act('/api/line/queue', { n, on: false }) } : { label: 'Add to Next', run: () => act('/api/line/queue', { n, on: true }, 'Line ' + n + ' added to Next') });
   if (l.number && l.state !== 'idle') items.push({ label: 'Save / flag caller...', run: () => openDirEntry(dirFor(l)) });
   if (!l.notSetUp) items.push({ label: l.closed ? 'Open line ' + n : 'Close line ' + n, run: () => setLineOpen(n, l.closed) });
+  const ag = acctGroups((S.snap && S.snap.lines) || []).find(y => y.id === l.providerId);
+  if (ag && ag.nums.length > 1) {
+    if (ag.closed < ag.nums.length) items.push({ label: 'Close all ' + ag.name + ' lines (' + ag.nums[0] + '-' + ag.nums[ag.nums.length - 1] + ')', run: () => act('/api/account/open', { id: ag.id, open: false }, ag.name + ' closed: new callers get busy') });
+    if (ag.closed > 0) items.push({ label: 'Open all ' + ag.name + ' lines', run: () => act('/api/account/open', { id: ag.id, open: true }, ag.name + ' open') });
+  }
   if (items.length) openMenu(fake, items);
+}
+// Account bar above the lines: one button per SIP account to open or close all its lines.
+function acctGroups(lines) {
+  const g = [];
+  for (const l of lines) {
+    if (l.notSetUp || !l.providerId) continue;
+    let x = g.find(y => y.id === l.providerId);
+    if (!x) g.push(x = { id: l.providerId, name: l.providerName || l.label, nums: [], closed: 0 });
+    x.nums.push(l.n); if (l.closed) x.closed++;
+  }
+  return g;
+}
+function rangeText(nums) { return nums.length === 1 ? 'line ' + nums[0] : 'lines ' + nums[0] + '-' + nums[nums.length - 1]; }
+function acctBar(lines) {
+  const g = acctGroups(lines);
+  if (!g.length) return '';
+  return `<div class="acctbar">${g.map(x => {
+    const st = x.closed === 0 ? 'open' : x.closed === x.nums.length ? 'closed' : 'part';
+    const txt = st === 'open' ? 'Open' : st === 'closed' ? 'Closed' : x.closed + ' of ' + x.nums.length + ' closed';
+    return `<button class="acct ${st}" data-acct="${esc(x.id)}" title="${esc(x.name)}: ${rangeText(x.nums)}. Click to open or close them all."><b>${esc(x.name)}</b><span>${rangeText(x.nums)}</span><span class="st">${txt}</span></button>`;
+  }).join('')}</div>`;
+}
+function acctMenu(id, anchor) {
+  const x = acctGroups((S.snap && S.snap.lines) || []).find(y => y.id === id); if (!x) return;
+  const items = [{ label: x.name + ' (' + rangeText(x.nums) + ')', disabled: true }, '-'];
+  if (x.closed < x.nums.length) items.push({ label: 'Close all ' + x.name + ' lines', run: () => act('/api/account/open', { id, open: false }, x.name + ' closed: new callers get busy') });
+  if (x.closed > 0) items.push({ label: 'Open all ' + x.name + ' lines', run: () => act('/api/account/open', { id, open: true }, x.name + ' open') });
+  openMenu(anchor, items);
 }
 const FLAGS = ['', 'Regular', 'Prize winner', 'Alert', 'Banned'];
 function flagTag(f) { return f ? `<span class="ftag f-${f.replace(/\s+/g, '')}">${esc(f.toUpperCase())}</span>` : ''; }
@@ -509,7 +545,7 @@ $('#tb-power').onclick = () => {
 
 /* ---------------- menus ---------------- */
 function closeMenu() { $('#menuHost').innerHTML = ''; }
-document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power') && !e.target.closest('#userPill')) closeMenu(); });
+document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power') && !e.target.closest('#userPill') && !e.target.closest('.acct')) closeMenu(); });
 function openMenu(anchor, items) {
   const r = anchor.getBoundingClientRect();
   const host = $('#menuHost');
@@ -536,12 +572,11 @@ $('#tb-tools').onclick = () => {
       { label: 'Audio settings...', disabled: !admin || locked, hint: lk, run: () => openAudio() },
       { label: 'Check audio connections...', disabled: !admin, hint: need, run: () => openAudioCheck() },
       { label: 'Line test...', disabled: !admin, hint: need, run: () => openLineTest() },
-      { label: 'Test calls...', disabled: !admin, hint: need, run: () => openTestCalls() },
       { label: 'Users...', disabled: !admin, hint: need, run: () => openUsers() },
       { label: 'Config/log files...', disabled: !admin, hint: need, run: () => openLogs() },
       { label: 'Settings backup...', disabled: !admin, hint: need, run: () => openBackup() },
       { label: 'Updates...', disabled: !admin, hint: need, run: () => openUpdates() },
-      { label: 'Accent colour...', disabled: !admin, hint: need, run: () => openAccent() }
+      { label: 'Look and accent colour...', disabled: !admin, hint: need, run: () => openAccent() }
     ] }, '-'] : []),
     { label: 'Restart phone system...', disabled: off || !canControl(), hint: canControl() ? '' : 'Host or Admin', run: () => openRestart() },
     off ? { label: 'Phones on...', disabled: !canControl(), run: () => switchMode(false) } : { label: 'Phones off...', disabled: !canControl(), run: () => switchMode(true) },
@@ -592,6 +627,13 @@ function accentVars(hex) {
   const css = v => Object.entries(v).map(([k, x]) => k + ':' + x).join(';');
   return `:root{${css(lightV)}}@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){${css(darkV)}}}:root[data-theme="dark"]{${css(darkV)}}`;
 }
+function applyStyle(st) {
+  st = st === 'studio' ? 'studio' : '';
+  if (S.styleShown === st) return;
+  S.styleShown = st;
+  if (st) document.documentElement.dataset.style = st; else delete document.documentElement.dataset.style;
+  try { store.set('ps-style', st); } catch (e) {}
+}
 function applyAccent(hex) {
   hex = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex.toLowerCase() : '';
   if (S.accentShown === hex) return;
@@ -603,10 +645,16 @@ function applyAccent(hex) {
 }
 function openAccent() {
   const saved = (S.snap && S.snap.accent) || '';
+  const savedStyle = (S.snap && S.snap.style) || '';
+  let style = savedStyle;
   let cur = saved || ACCENT_DEFAULT;
   let [h, sat, l] = hexToHsl(cur);
   const swatches = ['#2458c6', '#0b7fab', '#0f8a7e', '#2f8a3a', '#7a8a10', '#c27c0e', '#c4501a', '#c0262d', '#b8236e', '#7b3fc4', '#4b4fc4', '#4a5563'];
-  modal('Accent colour', `<p class="small muted" style="margin:0 0 10px">Changes buttons, tabs, highlights and the toolbar on every screen. Line colours (ringing, on air, hold) don't change.</p>
+  modal('Look and accent colour', `<div class="style-pick" role="group" aria-label="Screen style">
+      <button type="button" data-style="" aria-pressed="${style === ''}"><span class="sw classic"><i></i><i></i></span><b>Classic</b><span class="small muted">Light or dark (follows Windows), solid colour lines.</span></button>
+      <button type="button" data-style="studio" aria-pressed="${style === 'studio'}"><span class="sw studio"><i></i><i></i></span><b>Studio</b><span class="small muted">Dark console look, lines with a coloured edge.</span></button>
+    </div>
+    <p class="small muted" style="margin:0 0 10px">The look and accent colour change on every screen. Line colours (ringing, on air, hold) keep their meaning.</p>
     <div class="acc-wrap">
       <div class="acc-wheel" id="acc-wheel" role="slider" tabindex="0" aria-label="Colour wheel: arrow keys change the colour" aria-valuetext=""><canvas id="acc-cv" width="440" height="440"></canvas><span class="acc-dot" id="acc-dot"></span></div>
       <div class="acc-side">
@@ -651,12 +699,23 @@ function openAccent() {
   $('#acc-l').oninput = e => { l = +e.target.value / 100; show(); };
   $('#acc-hex').onchange = e => { const v = e.target.value.trim(); if (/^#?[0-9a-f]{6}$/i.test(v)) setHex(v[0] === '#' ? v : '#' + v); else $('#acc-err').textContent = 'Use a code like #2458c6.'; };
   document.querySelectorAll('.acc-s').forEach(b => b.onclick = () => setHex(b.dataset.c));
-  const revert = () => applyAccent(saved);
+  document.querySelectorAll('.style-pick [data-style]').forEach(b => b.onclick = () => {
+    style = b.dataset.style; applyStyle(style);
+    document.querySelectorAll('.style-pick [data-style]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  });
+  const revert = () => { applyAccent(saved); applyStyle(savedStyle); };
   $('#acc-cancel').onclick = () => { revert(); closeModal(); };
-  const save = async v => { try { await api('/api/admin/settings', { section: 'accent', data: { accent: v } }); if (S.snap) S.snap.accent = v; applyAccent(v); closeModal(); toast('Accent colour saved'); } catch (e) { $('#acc-err').textContent = e.message; } };
+  const save = async v => {
+    try {
+      await api('/api/admin/settings', { section: 'accent', data: { accent: v } });
+      await api('/api/admin/settings', { section: 'style', data: { style } });
+      if (S.snap) { S.snap.accent = v; S.snap.style = style; }
+      applyAccent(v); applyStyle(style); closeModal(); toast('Look saved');
+    } catch (e) { $('#acc-err').textContent = e.message; }
+  };
   $('#acc-go').onclick = () => save(cur === ACCENT_DEFAULT ? '' : cur);
-  $('#acc-reset').onclick = () => save('');
-  const host = $('#modalHost'); const obs = new MutationObserver(() => { if (!$('#acc-wheel')) { obs.disconnect(); applyAccent((S.snap && S.snap.accent) || ''); } }); obs.observe(host, { childList: true, subtree: true });
+  $('#acc-reset').onclick = () => { setHex(ACCENT_DEFAULT); };
+  const host = $('#modalHost'); const obs = new MutationObserver(() => { if (!$('#acc-wheel')) { obs.disconnect(); applyAccent((S.snap && S.snap.accent) || ''); applyStyle((S.snap && S.snap.style) || ''); } }); obs.observe(host, { childList: true, subtree: true });
   show(true);
 }
 
@@ -984,25 +1043,6 @@ async function openLogs() {
     </tbody></table></div>`, null, true);
 }
 
-async function openTestCalls() {
-  const s = await getSettings(); if (!s) return;
-  const recs = await api('/api/admin/testrecordings').catch(() => []);
-  const provs = s.providers.filter(p => p.enabled);
-  const testN = ((S.snap && S.snap.lines) || []).filter(l => l.test).length;
-  modal('Test calls', `<div class="form">
-      <label for="tc-p">Account</label><select id="tc-p">${provs.map(p => `<option value="${esc(p.id)}">${esc(p.name)} (${p.lines} line${p.lines === 1 ? '' : 's'})</option>`).join('')}</select>
-      ${fld('Test callers', 'tc-n', 1, 'number', 'min="1" max="12"')}
-      <span></span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="tc-go" ${provs.length ? '' : 'disabled'}>Ring</button><button class="btn danger" id="tc-drop" ${testN ? '' : 'disabled'}>Drop all test calls (${testN})</button></div>
-    </div><div class="err-text" id="tc-err"></div>
-    <div class="section-t">Recordings (what each test caller heard)</div>
-    <div class="tablewrap" style="max-height:300px"><table><thead><tr><th>Recording</th><th></th></tr></thead><tbody>
-    ${recs.map(r => `<tr><td class="mono small">${esc(r.mod)} · ${esc(r.name.split('-').pop().replace('.wav', ''))} · ${Math.ceil(r.size / 1024)} KB</td><td><audio controls preload="none" src="/api/admin/testrecordings?name=${encodeURIComponent(r.name)}"></audio></td></tr>`).join('') || '<tr><td colspan="2" class="muted">None</td></tr>'}
-    </tbody></table></div>`, null, true);
-  $('#tc-go').onclick = async () => {
-    try { const r = await api('/api/admin/testcalls', { provider: $('#tc-p').value, count: num($('#modalHost'), 'tc-n') }); closeModal(); toast('Ringing ' + r.started + ' test call(s)'); } catch (e) { $('#tc-err').textContent = e.message; }
-  };
-  $('#tc-drop').onclick = async () => { if (await act('/api/admin/testcalls', { dropAll: true }, 'Dropped test calls')) closeModal(); };
-}
 
 async function openLineTest() {
   const m = modal('Line test', `<p style="margin:0 0 10px">Rings one test call on a free line and checks, in about 20 seconds:</p>

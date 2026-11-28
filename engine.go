@@ -98,6 +98,7 @@ type Snapshot struct {
 	Alerts       []Alert        `json:"alerts"`
 	Version      string         `json:"version"`
 	Accent       string         `json:"accent"`
+	Style        string         `json:"style"`
 	Recoveries   []string       `json:"recoveries"` // what Screener fixed by itself (newest last)
 }
 
@@ -298,7 +299,7 @@ func (e *Engine) alert(format string, a ...any) {
 
 func (e *Engine) snapshot() Snapshot {
 	s := e.settings.Get()
-	snap := Snapshot{Now: nowMs(), EngineState: e.state, EngineDetail: e.detail, PhonesOff: s.PhonesOff, Version: Version, Accent: s.Accent}
+	snap := Snapshot{Now: nowMs(), EngineState: e.state, EngineDetail: e.detail, PhonesOff: s.PhonesOff, Version: Version, Accent: s.Accent, Style: s.Style}
 	for _, l := range e.lines {
 		snap.Lines = append(snap.Lines, *l)
 		if l.State == StConnected && l.Device == DevDevice1 {
@@ -1696,53 +1697,48 @@ func (e *Engine) SetLineOpen(n int, open bool, who string) error {
 	})
 }
 
-// RingTestCalls rings up to count fake callers on an account's lines. Each one is a call made inside
-// the engine that plays a steady tone and behaves like a real caller until it is dropped.
-// No provider is involved, so nothing leaves the PC and it costs nothing.
-func (e *Engine) RingTestCalls(pid string, count int, who string) (int, error) {
-	if count < 1 || count > 12 {
-		return 0, errors.New("Ring 1 to 12 test calls.")
-	}
-	started := 0
-	err := e.do(func() error {
-		if e.esl == nil || e.state != "running" {
-			return errors.New("The phones are off or not running, so test calls can't ring.")
-		}
-		var prov *Provider
-		s := e.settings.Get()
-		for i := range s.Providers {
-			if s.Providers[i].ID == pid {
-				prov = &s.Providers[i]
+// SetAccountOpen opens or closes all of a SIP account's lines for new calls (calls already on
+// them are not affected). Callers to a fully closed account get a busy signal.
+func (e *Engine) SetAccountOpen(pid string, open bool, who string) error {
+	return e.do(func() error {
+		name, lines := "", 0
+		err := e.settings.Update(func(s *Settings) {
+			for i := range s.Providers {
+				p := &s.Providers[i]
+				if p.ID != pid {
+					continue
+				}
+				name, lines = p.Name, p.Lines
+				p.ClosedLines = nil
+				if !open {
+					for n := 1; n <= p.Lines; n++ {
+						p.ClosedLines = append(p.ClosedLines, n)
+					}
+				}
 			}
+		})
+		if err != nil {
+			return err
 		}
-		if prov == nil || !prov.Enabled {
-			return errors.New("Pick a SIP account that is turned on.")
+		if name == "" {
+			return errors.New("That SIP account no longer exists.")
 		}
-		free := 0
+		var nums []string
 		for _, l := range e.lines {
-			if l.ProviderID == pid && l.State == StIdle && !l.userClosed {
-				free++
+			if l.ProviderID == pid {
+				l.userClosed = !open
+				l.Closed = l.NotSetUp || l.userClosed
+				nums = append(nums, strconv.Itoa(l.N))
 			}
 		}
-		if free == 0 {
-			return fmt.Errorf("%s has no open, free line right now.", prov.Name)
+		if open {
+			e.log.User("%s opened all %d %s lines (%s)", who, lines, name, strings.Join(nums, ", "))
+		} else {
+			e.log.User("%s closed all %d %s lines (%s): new callers get busy", who, lines, name, strings.Join(nums, ", "))
 		}
-		e.testSeq++
-		_ = os.MkdirAll(e.paths.TestRecordings, 0o755)
-		cleanupTestRecordings(e.paths.TestRecordings, 40)
-		for i := 0; i < count; i++ {
-			num := fmt.Sprintf("555%07d", (e.testSeq*100+i)%10000000)
-			rec := filepath.ToSlash(filepath.Join(e.paths.TestRecordings, fmt.Sprintf("test-%s-%s.wav", time.Now().Format("20060102-150405"), num)))
-			cmd := fmt.Sprintf("originate {ps_test_call=true,loopback_bowout=false,ignore_early_media=true,ps_rec_file='%s',origination_caller_id_number=%s,origination_caller_id_name=TEST}loopback/%s/pstest ps_test_caller XML pstest", rec, num, pid)
-			if _, err := e.esl.BgAPI(cmd); err != nil {
-				return err
-			}
-			started++
-		}
-		e.log.Call("TEST: %s rang %d test call(s) on %s", who, count, prov.Name)
+		e.publish()
 		return nil
 	})
-	return started, err
 }
 
 // DropTestCalls hangs up every test call.

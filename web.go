@@ -84,12 +84,12 @@ func NewWeb(a *App) *Web {
 	w.mux.HandleFunc("/api/makecall", w.screen(w.hMakeCall))
 	w.mux.HandleFunc("/api/details", w.screen(w.hDetails))
 	w.mux.HandleFunc("/api/line/open", w.screen(w.hLineOpen))
+	w.mux.HandleFunc("/api/account/open", w.screen(w.hAccountOpen))
 	w.mux.HandleFunc("/api/chat", w.screen(w.hChat))
 	w.mux.HandleFunc("/api/line/queue", w.screen(w.hQueue))
 	w.mux.HandleFunc("/api/next", w.screen(w.hNext))
 	w.mux.HandleFunc("/api/history", w.screen(w.hHistory))
 	w.mux.HandleFunc("/api/directory", w.screen(w.hDirectory))
-	w.mux.HandleFunc("/api/admin/testcalls", w.admin(w.hTestCalls))
 	w.mux.HandleFunc("/api/admin/updates", w.admin(w.hUpdates))
 	w.mux.HandleFunc("/api/admin/backup", w.admin(w.hBackup))
 	w.mux.HandleFunc("/api/admin/restore", w.admin(w.hRestore))
@@ -343,6 +343,7 @@ func (w *Web) hSession(rw http.ResponseWriter, r *http.Request) {
 		"local":    isLocal(r),
 		"version":  Version,
 		"accent":   st.Accent,
+		"style":    st.Style,
 		"user":     "", "role": "", "admin": false, "host": false, "device1": false,
 	}
 	if a != nil {
@@ -817,6 +818,16 @@ func (w *Web) hSettings(rw http.ResponseWriter, r *http.Request) {
 				next.NoAutoSaveCallers = !*in.AutoSave
 			}
 		}
+	case "style":
+		var in struct {
+			Style string `json:"style"`
+		}
+		if verr = json.Unmarshal(req.Data, &in); verr == nil {
+			if in.Style != "" && in.Style != "studio" {
+				verr = errors.New("Unknown style.")
+			}
+			next.Style = in.Style
+		}
 	case "accent":
 		var in struct {
 			Accent string `json:"accent"`
@@ -1106,6 +1117,18 @@ func (w *Web) hLocalStatus(rw http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (w *Web) hAccountOpen(rw http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID   string `json:"id"`
+		Open bool   `json:"open"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(rw, 400, "bad request")
+		return
+	}
+	w.result(rw, w.app.engine.SetAccountOpen(req.ID, req.Open, w.who(r)))
+}
+
 func (w *Web) hLineOpen(rw http.ResponseWriter, r *http.Request) {
 	var req struct {
 		N    int  `json:"n"`
@@ -1237,28 +1260,6 @@ func (w *Web) hChat(rw http.ResponseWriter, r *http.Request) {
 	w.chatMu.Unlock()
 	w.app.log.User("Chat from %s (%s): %s", from, clientIP(r), text)
 	writeJSON(rw, map[string]bool{"ok": true})
-}
-
-func (w *Web) hTestCalls(rw http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Provider string `json:"provider"`
-		Count    int    `json:"count"`
-		DropAll  bool   `json:"dropAll"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		writeErr(rw, 400, "bad request")
-		return
-	}
-	if req.DropAll {
-		w.result(rw, w.app.engine.DropTestCalls(w.who(r)))
-		return
-	}
-	n, err := w.app.engine.RingTestCalls(req.Provider, req.Count, w.who(r))
-	if err != nil {
-		writeErr(rw, 409, err.Error())
-		return
-	}
-	writeJSON(rw, map[string]any{"ok": true, "started": n})
 }
 
 // hBackup makes a backup file {password, history} and sends it as a download.

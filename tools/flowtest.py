@@ -173,17 +173,20 @@ L, _ = lines()
 check("line 1 open again", not L[1]["closed"])
 check("closed lines survive in settings", True)
 
-# test calls
-r = call("/api/admin/testcalls", {"provider": HOTLINE, "count": 2}); wait(0.8)
+# test calls are gone (0.3.1)
+
+# open/close a whole SIP account
+for n in range(1, 7): call("/api/drop", {"n": n})
+wait(0.6)
+check("close all Callers lines", call("/api/account/open", {"id": CALLERS, "open": False}).get("ok"))
 L, _ = lines()
-check("2 test calls ring on the Hotline lines", r.get("started") == 2 and L[5]["test"] and L[6]["test"] and L[5]["state"] == "ringing")
-check("test call records what it hears", "rec=" in fake("/history") and "test-recordings/test-" in fake("/history"))
-call("/api/line/click", {"n": 5, "device": "device1"}); wait()
+check("lines 1-4 closed, Hotline open", all(L[n]["closed"] for n in (1, 2, 3, 4)) and not L[5]["closed"] and not L[6]["closed"])
+fake("/ring?from=8035550404&gw="+CALLERS); wait()
 L, _ = lines()
-check("test call answers to Device 1 like a real caller", L[5]["state"] == "connected" and L[5]["device"] == "device1")
-call("/api/admin/testcalls", {"dropAll": True}); wait(0.8)
+check("caller to a closed account gets busy (no line rings)", all(l["state"] == "idle" for l in L.values()))
+check("open all Callers lines", call("/api/account/open", {"id": CALLERS, "open": True}).get("ok"))
 L, _ = lines()
-check("drop all test calls", L[5]["state"] == "idle" and L[6]["state"] == "idle")
+check("lines 1-4 open again", not any(L[n]["closed"] for n in (1, 2, 3, 4)))
 
 # directory, history, flags, block list
 for n in range(1, 7): call("/api/drop", {"n": n})

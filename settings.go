@@ -106,6 +106,8 @@ type Settings struct {
 
 	// Accent is the screen's accent colour (#rrggbb); empty means the standard blue.
 	Accent string `json:"accent"`
+	// Style is the screen's look: "" (Classic) or "studio".
+	Style string `json:"style"`
 
 	// PhonesOff = the phone engine is stopped on purpose (for example so other phone software
 	// can use the SIP ports). A fresh install starts this way.
