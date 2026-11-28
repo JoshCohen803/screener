@@ -336,3 +336,8 @@ audio{width:100%;height:34px}
 .acc-s{width:28px;height:28px;border-radius:50%;border:2px solid var(--panel);box-shadow:0 0 0 1px var(--line);padding:0}
 @media (max-width:560px){.acc-wrap{grid-template-columns:minmax(0,1fr);justify-items:center}}
 input[type=range]{accent-color:var(--accent)}
+.login h1{display:flex;align-items:center;gap:8px}
+.login .lmark{width:26px;height:26px}
+.login .field{display:grid;gap:4px}
+.login input{padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-size:15px}
+.chip.user{cursor:pointer;background:rgba(255,255,255,.14);color:var(--on-brand);border:1px solid rgba(255,255,255,.35)}

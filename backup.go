@@ -90,6 +90,7 @@ func (a *App) MakeBackup(password string, withHistory bool) ([]byte, error) {
 	clean.Handset.Password, clean.Handset.Secret = "", ""
 	clean.ESLPassword = ""
 	clean.AdminHash, clean.HostHash, clean.ScreenerHash = "", "", ""
+	clean.Users = nil // logins to the screen stay on each PC
 	b.Settings = clean
 	if password != "" {
 		if len(password) < 6 {
@@ -148,7 +149,7 @@ func BackupSummary(b *BackupFile) map[string]any {
 }
 
 // RestoreBackup puts a backup's settings (and directory / history if chosen) on this PC.
-// This PC's admin, host and screener passwords and its phones on/off state are kept.
+// This PC's user logins and its phones on/off state are kept.
 // Logins come from the backup when its password is given; otherwise an account keeps this PC's
 // login if it has the same name, or starts with no login.
 func (a *App) RestoreBackup(b *BackupFile, password string, useDirectory, useHistory bool) error {
@@ -183,7 +184,8 @@ func (a *App) RestoreBackup(b *BackupFile, password string, useDirectory, useHis
 	}
 	err := a.settings.Update(func(s *Settings) {
 		n := b.Settings
-		n.AdminHash, n.HostHash, n.ScreenerHash = s.AdminHash, s.HostHash, s.ScreenerHash
+		n.AdminHash, n.HostHash, n.ScreenerHash = s.AdminHash, "", ""
+		n.Users, n.ScreenerNoDevice1 = s.Users, s.ScreenerNoDevice1
 		n.ESLPassword, n.PhonesOff, n.WebPort = s.ESLPassword, s.PhonesOff, s.WebPort
 		n.Version = s.Version
 		n.Providers = make([]Provider, len(b.Settings.Providers))

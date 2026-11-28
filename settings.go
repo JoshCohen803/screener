@@ -81,10 +81,17 @@ type LocationSettings struct {
 type Settings struct {
 	Version   int    `json:"version"`
 	WebPort   int    `json:"webPort"`
-	AdminHash string `json:"adminHash"`
-	// Host and Screener logins: optional. If neither is set, the screen needs no sign-in.
-	HostHash     string `json:"hostHash"`
-	ScreenerHash string `json:"screenerHash"`
+	// Before 0.3.0: one Admin password and optional shared Host/Screener passwords. The Admin
+	// password becomes the built-in "admin" user; the shared ones are no longer used.
+	AdminHash    string `json:"adminHash,omitempty"`
+	HostHash     string `json:"hostHash,omitempty"`
+	ScreenerHash string `json:"screenerHash,omitempty"`
+
+	// Users sign in to the screen with a username and password (0.3.0+).
+	Users []User `json:"users"`
+	// ScreenerNoDevice1 stops Screener logins from putting callers on Device 1 (allowed by
+	// default: the screener is usually also the producer).
+	ScreenerNoDevice1 bool `json:"screenerNoDevice1"`
 
 	Providers []Provider       `json:"providers"`
 	Handset   HandsetSettings  `json:"handset"`
@@ -174,7 +181,11 @@ func LoadSettings(path string) (*SettingsStore, bool, error) {
 	if s.LogDays <= 0 {
 		s.LogDays = 90
 	}
+	migrated := migrateUsers(&s)
 	st.s = s
+	if migrated {
+		_ = st.saveLocked()
+	}
 	if plain {
 		// Logins were stored readable (older file): save them encrypted now, and the backup too.
 		if err := st.saveLocked(); err == nil {
@@ -189,6 +200,7 @@ func (st *SettingsStore) Get() Settings {
 	defer st.mu.Unlock()
 	c := st.s
 	c.Providers = append([]Provider(nil), st.s.Providers...)
+	c.Users = append([]User(nil), st.s.Users...)
 	return c
 }
 

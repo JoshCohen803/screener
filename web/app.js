@@ -54,28 +54,58 @@ function toast(m, bad) {
 async function checkSession() {
   try { S.session = await api('/api/session'); } catch (e) { setTimeout(checkSession, 3000); return; }
   applyAccent(S.session.accent || '');
-  $('#adminPill').hidden = !S.session.admin;
-  if (!S.session.screenOK) { showLogin(); return; }
+  renderUserPill();
+  if (S.session.setup) { stopLive(); if (!$('#setupForm')) showSetup(); return; }
+  if (!S.session.screenOK) { stopLive(); if (!$('#loginForm')) showLogin(); return; }
   $('#loginHost').innerHTML = '';
   connect();
 }
-function showLogin() {
-  const ss = S.session || {};
-  let role = store.get('ps-role', 'screener');
-  const draw = () => {
-    const need = role === 'host' ? ss.hostSet : ss.screenerSet;
-    $('#loginHost').innerHTML = `<div class="login"><form class="card" id="loginForm"><h1>Screener</h1>
-      <div class="roles">${['host', 'screener'].map(r => `<button type="button" class="btn" data-role="${r}" aria-pressed="${role === r}">${r === 'host' ? 'Host' : 'Screener'}</button>`).join('')}</div>
-      ${need ? '<div class="field"><label for="lpw">Password</label><input type="password" id="lpw" autocomplete="current-password" autofocus></div>' : ''}
-      <div class="err-text" id="lerr"></div><button class="btn primary">Sign in</button></form></div>`;
-    document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => { role = b.dataset.role; draw(); });
-    $('#loginForm').onsubmit = async e => {
-      e.preventDefault();
-      try { await api('/api/login', { kind: role, password: $('#lpw') ? $('#lpw').value : '' }); store.set('ps-role', role); checkSession(); } catch (err) { $('#lerr').textContent = err.message; }
-    };
-  };
-  draw();
+function renderUserPill() {
+  const ss = S.session || {}, pill = $('#userPill');
+  pill.hidden = !ss.user;
+  if (ss.user) pill.textContent = ss.user + ' · ' + roleName(ss.role);
 }
+function roleName(r) { return r === 'admin' ? 'Admin' : r === 'host' ? 'Host' : 'Screener'; }
+function showLogin() {
+  const last = store.get('ps-user', '');
+  $('#loginHost').innerHTML = `<div class="login"><form class="card" id="loginForm"><h1><img src="icon.svg" alt="" class="lmark">Screener</h1>
+    <div class="field"><label for="luser">Username</label><input type="text" id="luser" autocomplete="username" autocapitalize="off" spellcheck="false" value="${esc(last)}"></div>
+    <div class="field"><label for="lpw">Password</label><input type="password" id="lpw" autocomplete="current-password"></div>
+    <div class="err-text" id="lerr" role="alert"></div><button class="btn primary">Sign in</button>
+    <p class="small muted" style="margin:0">Ask the Admin for a login. Forgot your password? The Admin can set a new one in Tools &gt; Admin &gt; Users.</p></form></div>`;
+  (last ? $('#lpw') : $('#luser')).focus();
+  $('#loginForm').onsubmit = async e => {
+    e.preventDefault();
+    const user = $('#luser').value.trim();
+    if (!user) { $('#lerr').textContent = 'Type your username.'; return; }
+    try { await api('/api/login', { user, password: $('#lpw').value }); store.set('ps-user', user); checkSession(); } catch (err) { $('#lerr').textContent = err.message; $('#lpw').value = ''; $('#lpw').focus(); }
+  };
+}
+function showSetup() {
+  const local = S.session && S.session.local;
+  $('#loginHost').innerHTML = `<div class="login"><form class="card" id="setupForm"><h1><img src="icon.svg" alt="" class="lmark">Set up Screener</h1>
+    ${local ? `<p class="small" style="margin:0">Choose the password for the built-in <b>admin</b> login. You'll use it to add everyone else's logins (Tools &gt; Admin &gt; Users).</p>
+    <div class="field"><label>Username</label><input type="text" value="admin" disabled></div>
+    <div class="field"><label for="sp1">Password</label><input type="password" id="sp1" autocomplete="new-password"></div>
+    <div class="field"><label for="sp2">Type it again</label><input type="password" id="sp2" autocomplete="new-password"></div>
+    <div class="err-text" id="serr" role="alert"></div><button class="btn primary">Save and sign in</button>`
+    : '<p style="margin:0">Screener isn\'t set up yet. Open Screener on the Screener PC itself to set the admin password.</p>'}</form></div>`;
+  if (!local) return;
+  $('#sp1').focus();
+  $('#setupForm').onsubmit = async e => {
+    e.preventDefault();
+    if ($('#sp1').value !== $('#sp2').value) { $('#serr').textContent = 'The two passwords don\'t match.'; return; }
+    try { await api('/api/admin/setup', { password: $('#sp1').value }); store.set('ps-user', 'admin'); checkSession(); } catch (err) { $('#serr').textContent = err.message; }
+  };
+}
+function stopLive() { if (es) { es.close(); es = null; } lastMsg = 0; }
+async function signOut() { await api('/api/logout', {}).catch(() => {}); location.reload(); }
+$('#userPill').onclick = () => openMenu($('#userPill'), [
+  { label: (S.session.user || '') + ' (' + roleName(S.session.role) + ')', disabled: true },
+  '-',
+  { label: 'Change my password...', run: () => openMyPassword() },
+  { label: 'Sign out', run: () => signOut() }
+]);
 
 /* ---------------- live updates ---------------- */
 let es = null, esTimer = null, lastMsg = 0;
@@ -137,7 +167,7 @@ function renderToolbar() {
   chip.textContent = s.sipSummary || 'SIP';
   chip.classList.toggle('ok', !!s.sipOk);
   chip.classList.toggle('bad', !s.sipOk && !s.phonesOff);
-  $('#adminPill').hidden = !(S.session && S.session.admin);
+  renderUserPill();
 }
 function renderBanners() {
   const s = S.snap; const b = [];
@@ -224,7 +254,7 @@ PR.lines = () => {
     const mid = l.state === 'idle'
       ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
       : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span>`;
-    const icons = lineIcons() ? `<span class="ldev">${[['handset', icoHs, 'Handset'], ['device1', icoBoard, 'Device 1']].map(([d, ico, nm]) => (l.state === 'ringing' || l.state === 'held' || l.state === 'connected') ? `<span class="ldv ${l.state === 'connected' && l.device === d ? 'on' : ''}" role="button" tabindex="0" data-mv="${l.n}:${d}" title="${l.state === 'connected' && l.device === d ? 'Hold' : 'Put on ' + nm}" aria-label="Line ${l.n}: ${nm}">${ico}</span>` : `<span class="ldv off" aria-hidden="true" title="${nm} (when this line has a call)">${ico}</span>`).join('')}</span>` : '';
+    const icons = lineIcons() ? `<span class="ldev">${[['handset', icoHs, 'Handset'], ['device1', icoBoard, 'Device 1']].filter(([d]) => d !== 'device1' || !S.session || S.session.device1 !== false).map(([d, ico, nm]) => (l.state === 'ringing' || l.state === 'held' || l.state === 'connected') ? `<span class="ldv ${l.state === 'connected' && l.device === d ? 'on' : ''}" role="button" tabindex="0" data-mv="${l.n}:${d}" title="${l.state === 'connected' && l.device === d ? 'Hold' : 'Put on ' + nm}" aria-label="Line ${l.n}: ${nm}">${ico}</span>` : `<span class="ldv off" aria-hidden="true" title="${nm} (when this line has a call)">${ico}</span>`).join('')}</span>` : '';
     return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''} ${lineIcons() ? 'withdev' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}">
       <span class="n">${l.n}</span><span class="mid">${mid}</span>${icons}
       <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(l.number)}</span></span>
@@ -318,7 +348,7 @@ PR.chat = () => {
 };
 function myName() {
   const ss = S.session || {};
-  return ss.role === 'host' ? 'Host' : ss.role === 'screener' ? 'Screener' : ss.admin ? 'Admin' : 'Screen';
+  return ss.user || 'Screen';
 }
 function addChat(m, live) {
   if (S.chat.find(x => x.id === m.id)) return;
@@ -464,10 +494,10 @@ $('#tb-make').onclick = () => openMakeCall('', 0);
 $('#sipChip').onclick = () => openStatus();
 function canControl() {
   const ss = S.session || {};
-  return !!(ss.admin || ss.role === 'host' || (!ss.hostSet && !ss.screenerSet && ss.role !== 'screener'));
+  return !!ss.host;
 }
 $('#tb-power').onclick = () => {
-  const s = S.snap || {}; const ok = canControl(); const hint = ok ? '' : 'Host only';
+  const s = S.snap || {}; const ok = canControl(); const hint = ok ? '' : 'Host or Admin';
   openMenu($('#tb-power'), [
     { label: s.phonesOff ? 'Phones are off' : 'Phone system: ' + (s.engineState || '...'), disabled: true },
     '-',
@@ -476,11 +506,10 @@ $('#tb-power').onclick = () => {
     s.phonesOff ? { label: 'Phones on...', disabled: !ok, hint, run: () => switchMode(false) } : { label: 'Stop: phones off...', disabled: !ok, hint, run: () => switchMode(true) }
   ], true);
 };
-$('#lockAdmin').onclick = async () => { await api('/api/logout', { adminOnly: true }).catch(() => {}); await refreshSession(); toast('Admin locked'); };
 
 /* ---------------- menus ---------------- */
 function closeMenu() { $('#menuHost').innerHTML = ''; }
-document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power')) closeMenu(); });
+document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power') && !e.target.closest('#userPill')) closeMenu(); });
 function openMenu(anchor, items) {
   const r = anchor.getBoundingClientRect();
   const host = $('#menuHost');
@@ -500,7 +529,7 @@ $('#tb-tools').onclick = () => {
   const need = admin ? '' : 'locked';
   const lk = locked ? 'a caller is on Device 1' : need;
   openMenu($('#tb-tools'), [
-    { label: 'Admin', disabled: true, hint: admin ? '' : 'locked' },
+    ...(admin ? [{ label: 'Admin', disabled: true },
     { sub: [
       { label: 'General settings...', disabled: !admin, hint: need, run: () => openGeneral() },
       { label: 'SIP Account settings...', disabled: !admin || locked, hint: lk, run: () => openSIP() },
@@ -508,22 +537,21 @@ $('#tb-tools').onclick = () => {
       { label: 'Check audio connections...', disabled: !admin, hint: need, run: () => openAudioCheck() },
       { label: 'Line test...', disabled: !admin, hint: need, run: () => openLineTest() },
       { label: 'Test calls...', disabled: !admin, hint: need, run: () => openTestCalls() },
-      { label: 'Logins...', disabled: !admin, hint: need, run: () => openLogins() },
+      { label: 'Users...', disabled: !admin, hint: need, run: () => openUsers() },
       { label: 'Config/log files...', disabled: !admin, hint: need, run: () => openLogs() },
       { label: 'Settings backup...', disabled: !admin, hint: need, run: () => openBackup() },
       { label: 'Updates...', disabled: !admin, hint: need, run: () => openUpdates() },
       { label: 'Accent colour...', disabled: !admin, hint: need, run: () => openAccent() }
-    ] },
-    admin ? { label: 'Disable Admin', run: () => $('#lockAdmin').click() } : { label: 'Enable Admin', run: () => openEnableAdmin() },
-    '-',
-    { label: 'Restart phone system...', disabled: off, run: () => openRestart() },
+    ] }, '-'] : []),
+    { label: 'Restart phone system...', disabled: off || !canControl(), hint: canControl() ? '' : 'Host or Admin', run: () => openRestart() },
     off ? { label: 'Phones on...', disabled: !canControl(), run: () => switchMode(false) } : { label: 'Phones off...', disabled: !canControl(), run: () => switchMode(true) },
     '-',
     { label: S.layout.locked ? 'Unlock docking' : 'Lock docking', run: () => { S.layout.locked = !S.layout.locked; saveLayout(); renderDock(); } },
     { label: (lineIcons() ? '✓ ' : '') + 'Device buttons on each line', run: () => { store.set('ps-line-icons', !lineIcons()); renderPanels(); } },
     { label: (nextBump() ? '✓ ' : '') + 'Next puts Device 1 callers on hold', run: () => { store.set('ps-next-bump', !nextBump()); toast(nextBump() ? 'Next will put callers already on Device 1 on hold' : 'Next will add the caller to Device 1 with the others'); } },
     { label: 'Reset layout', run: () => { S.layout = JSON.parse(JSON.stringify(DEFAULT_LAYOUT)); saveLayout(); renderDock(); } },
-    ...(S.session && S.session.role ? [{ label: 'Sign out (' + myName() + ')', run: async () => { await api('/api/logout', {}).catch(() => {}); location.reload(); } }] : []),
+    { label: 'Change my password...', run: () => openMyPassword() },
+    { label: 'Sign out (' + myName() + ')', run: () => signOut() },
     { label: 'About...', run: () => openAbout() }
   ]);
 };
@@ -680,51 +708,65 @@ function openStatus() {
 
 function openRestart() {
   const n = (S.snap && S.snap.lines || []).filter(l => l.state !== 'idle').length;
-  if (!canControl()) { openEnableAdmin(() => openRestart()); return; }
+  if (!canControl()) { toast('Only a Host or Admin login can restart the phone system.', true); return; }
   modal('Restart phone system', `${n ? `<div class="note lock"><b>${n} call${n > 1 ? 's' : ''} on the lines will be cut off.</b></div>` : '<div class="note info">No calls on the lines.</div>'}`,
     `<button class="btn" data-close>Cancel</button><button class="btn ${n ? 'danger' : 'primary'}" id="rs-go">Restart now</button>`);
   $('#rs-go').onclick = async () => { if (await act('/api/control/restart', {}, 'Restarting the phone system...')) closeModal(); };
 }
 
-function openEnableAdmin(then) {
-  if (S.session && !S.session.adminSet) {
-    if (!S.session.local) { modal('Enable Admin', '<p style="margin:0">Create the admin password on the Screener PC first.</p>'); return; }
-    modal('Create admin password', `<div class="field"><label for="ap1">New admin password</label><input type="password" id="ap1" autocomplete="new-password"></div>
-      <div class="field"><label for="ap2">Type it again</label><input type="password" id="ap2" autocomplete="new-password"></div><div class="err-text" id="aperr"></div>`,
-      '<button class="btn" data-close>Cancel</button><button class="btn primary" id="ap-go">Create</button>');
-    $('#ap-go').onclick = async () => {
-      if ($('#ap1').value !== $('#ap2').value) { $('#aperr').textContent = 'The two passwords don\'t match.'; return; }
-      try { await api('/api/admin/setup', { password: $('#ap1').value }); closeModal(); await refreshSession(); toast('Admin password created. Admin is unlocked.'); then && then(); } catch (e) { $('#aperr').textContent = e.message; }
-    };
-    return;
-  }
-  modal('Enable Admin', `<div class="field"><label for="adpw">Admin password</label><input type="password" id="adpw" autocomplete="current-password"></div><div class="err-text" id="aderr"></div>`,
-    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="ad-go">Unlock</button>');
-  const go = async () => {
-    try { await api('/api/login', { kind: 'admin', password: $('#adpw').value }); closeModal(); await refreshSession(); toast('Admin unlocked'); then && then(); } catch (e) { $('#aderr').textContent = e.message; }
-  };
-  $('#ad-go').onclick = go; $('#adpw').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-}
 async function refreshSession() { try { S.session = await api('/api/session'); } catch (e) {} renderToolbar(); }
 
-async function openLogins() {
-  const st = await getSettings(); if (!st) return;
-  const row = (k, label, set, opt) => `<div class="section-t full">${label}</div>
-    <label for="pw-${k}1">New password</label><input type="password" id="pw-${k}1" autocomplete="new-password" placeholder="${set ? '(set, leave blank to keep)' : (opt ? '(none)' : '')}">
-    <label for="pw-${k}2">Type it again</label><input type="password" id="pw-${k}2" autocomplete="new-password">
-    ${opt && set ? `<span></span><label class="chk"><input type="checkbox" id="pw-${k}x"> Remove the ${label} password</label>` : ''}`;
-  modal('Logins', `<div class="form">${row('host', 'Host', st.hostSet, true)}${row('screener', 'Screener', st.screenerSet, true)}${row('admin', 'Admin', true, false)}</div><div class="err-text" id="pwerr"></div>`,
-    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="pw-go">Save</button>', true);
-  $('#pw-go').onclick = async () => {
+async function openUsers() {
+  let d; try { d = await api('/api/admin/users'); } catch (e) { toast(e.message, true); return; }
+  const me = (S.session.user || '').toLowerCase();
+  modal('Users', `<p class="small muted" style="margin:0 0 8px">Everyone signs in with their own username and password. The username is their name in chat.
+      <b>Screener</b>: lines, call details, chat, Call Log, Saved Callers. <b>Host</b>: also turns the phones off or restarts them. <b>Admin</b>: everything, including Admin settings.</p>
+    <table class="ptable"><tbody>${d.users.map((u, i) => `<tr><td><b>${esc(u.name)}</b>${u.builtin ? ' <span class="small muted">(built in)</span>' : ''}${u.name.toLowerCase() === me ? ' <span class="small muted">(you)</span>' : ''}</td><td>${roleName(u.role)}</td>
+      <td class="nowrap" style="text-align:right"><button class="btn sm" data-ue="${i}">Edit</button></td></tr>`).join('')}</tbody></table>
+    <label class="chk" style="margin-top:12px"><input type="checkbox" id="u-d1" ${d.screenerDevice1 ? 'checked' : ''}> Screener logins can put callers on Device 1 (on air)</label>
+    <div class="err-text" id="u-err"></div>`,
+    '<button class="btn" data-close>Close</button><button class="btn primary" id="u-add">Add user</button>', true);
+  $('#u-d1').onchange = async e => { try { await api('/api/admin/users', { action: 'options', screenerDevice1: e.target.checked }); await refreshSession(); toast('Saved'); } catch (err) { $('#u-err').textContent = err.message; } };
+  $('#u-add').onclick = () => openUser(null);
+  document.querySelectorAll('[data-ue]').forEach(b => b.onclick = () => openUser(d.users[+b.dataset.ue]));
+}
+function openUser(u) {
+  const roles = ['screener', 'host', 'admin'];
+  modal(u ? 'Edit user' : 'Add user', `<div class="form">
+      <label for="ue-name">Username</label><input type="text" id="ue-name" maxlength="30" autocomplete="off" value="${esc(u ? u.name : '')}" ${u && u.builtin ? 'disabled' : ''}>
+      <label for="ue-role">Role</label><select id="ue-role" ${u && u.builtin ? 'disabled' : ''}>${roles.map(r => `<option value="${r}" ${(u ? u.role : 'screener') === r ? 'selected' : ''}>${roleName(r)}</option>`).join('')}</select>
+      <label for="ue-pw1">${u ? 'New password' : 'Password'}</label><input type="password" id="ue-pw1" autocomplete="new-password" ${u ? 'placeholder="(leave blank to keep)"' : ''}>
+      <label for="ue-pw2">Type it again</label><input type="password" id="ue-pw2" autocomplete="new-password">
+    </div>${u ? '<p class="small muted" style="margin:8px 0 0">Changing the password or role signs this person out on every screen.</p>' : ''}<div class="err-text" id="ue-err"></div>`,
+    `${u && !u.builtin ? '<button class="btn danger" id="ue-del">Remove</button>' : ''}<button class="btn" id="ue-back">Cancel</button><button class="btn primary" id="ue-go">Save</button>`);
+  $('#ue-back').onclick = () => openUsers();
+  $('#ue-go').onclick = async () => {
+    const pw = $('#ue-pw1').value;
+    if (pw !== $('#ue-pw2').value) { $('#ue-err').textContent = 'The two passwords don\'t match.'; return; }
+    if (!u && !pw) { $('#ue-err').textContent = 'Choose a password.'; return; }
     try {
-      for (const k of ['host', 'screener', 'admin']) {
-        const a = $('#pw-' + k + '1').value, b = $('#pw-' + k + '2').value, x = $('#pw-' + k + 'x');
-        if (a !== b) throw new Error('The two ' + k + ' passwords don\'t match.');
-        if (a) await api('/api/admin/password', { kind: k, password: a });
-        else if (x && x.checked) await api('/api/admin/password', { kind: k, password: '' });
-      }
-      closeModal(); refreshSession(); toast('Logins saved');
-    } catch (e) { $('#pwerr').textContent = e.message; }
+      await api('/api/admin/users', u ? { action: 'edit', oldName: u.name, name: $('#ue-name').value, role: u.builtin ? '' : $('#ue-role').value, password: pw }
+        : { action: 'add', name: $('#ue-name').value, role: $('#ue-role').value, password: pw });
+      toast(u ? 'User saved' : 'User added'); await refreshSession(); openUsers();
+    } catch (e) { $('#ue-err').textContent = e.message; }
+  };
+  if ($('#ue-del')) $('#ue-del').onclick = async () => {
+    if ($('#ue-del').dataset.sure !== '1') { $('#ue-del').dataset.sure = '1'; $('#ue-del').textContent = 'Click again to remove ' + u.name; return; }
+    try { await api('/api/admin/users', { action: 'delete', oldName: u.name }); toast('Removed ' + u.name); openUsers(); } catch (e) { $('#ue-err').textContent = e.message; }
+  };
+  $(u ? '#ue-pw1' : '#ue-name').focus();
+}
+function openMyPassword() {
+  modal('Change my password', `<div class="form">
+      <label for="mp0">Current password</label><input type="password" id="mp0" autocomplete="current-password">
+      <label for="mp1">New password</label><input type="password" id="mp1" autocomplete="new-password">
+      <label for="mp2">Type it again</label><input type="password" id="mp2" autocomplete="new-password">
+    </div><p class="small muted" style="margin:8px 0 0">Other screens where you're signed in will ask you to sign in again.</p><div class="err-text" id="mp-err"></div>`,
+    '<button class="btn" data-close>Cancel</button><button class="btn primary" id="mp-go">Save</button>');
+  $('#mp0').focus();
+  $('#mp-go').onclick = async () => {
+    if ($('#mp1').value !== $('#mp2').value) { $('#mp-err').textContent = 'The two new passwords don\'t match.'; return; }
+    try { await api('/api/password', { old: $('#mp0').value, new: $('#mp1').value }); closeModal(); toast('Password changed'); } catch (e) { $('#mp-err').textContent = e.message; }
   };
 }
 
