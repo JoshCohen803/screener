@@ -170,6 +170,7 @@ function renderToolbar() {
   chip.classList.toggle('ok', !!s.sipOk);
   chip.classList.toggle('bad', !s.sipOk && !s.phonesOff);
   renderUserPill();
+  renderLinesBadge();
 }
 function renderBanners() {
   const s = S.snap; const b = [];
@@ -252,7 +253,7 @@ PR.lines = () => {
   const p = $('#p-lines'); if (!p || !S.snap) return;
   const lines = S.snap.lines || [];
   if (!lines.length) { p.innerHTML = '<div class="zempty">No lines</div>'; return; }
-  p.innerHTML = acctBar(lines) + `<div class="lines">${lines.map(l => {
+  p.innerHTML = `<div class="lines">${lines.map(l => {
     const mid = l.state === 'idle'
       ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
       : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span>`;
@@ -262,7 +263,6 @@ PR.lines = () => {
       <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(l.number)}</span></span>
     </button>`;
   }).join('')}</div>`;
-  p.querySelectorAll('[data-acct]').forEach(b => b.onclick = () => acctMenu(b.dataset.acct, b));
   p.querySelectorAll('[data-mv]').forEach(x => {
     const go = e => { e.stopPropagation(); e.preventDefault(); if (S.dropArmed) return; const [n, d] = x.dataset.mv.split(':'); S.sel = +n; act('/api/line/click', { n: +n, device: d, move: true }); };
     x.onclick = go; x.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') go(e); };
@@ -451,21 +451,33 @@ function acctGroups(lines) {
   return g;
 }
 function rangeText(nums) { return nums.length === 1 ? 'line ' + nums[0] : 'lines ' + nums[0] + '-' + nums[nums.length - 1]; }
-function acctBar(lines) {
-  const g = acctGroups(lines);
-  if (!g.length) return '';
-  return `<div class="acctbar">${g.map(x => {
-    const st = x.closed === 0 ? 'open' : x.closed === x.nums.length ? 'closed' : 'part';
-    const txt = st === 'open' ? 'Open' : st === 'closed' ? 'Closed' : x.closed + ' of ' + x.nums.length + ' closed';
-    return `<button class="acct ${st}" data-acct="${esc(x.id)}" title="${esc(x.name)}: ${rangeText(x.nums)}. Click to open or close them all."><b>${esc(x.name)}</b><span>${rangeText(x.nums)}</span><span class="st">${txt}</span></button>`;
-  }).join('')}</div>`;
+// Toolbar "Lines" menu: open or close all lines, or each SIP account's lines (ticked = open).
+async function setAccounts(groups, open) {
+  let ok = true;
+  for (const x of groups) { try { await api('/api/account/open', { id: x.id, open }); } catch (e) { ok = false; toast(e.message, true); } }
+  return ok;
 }
-function acctMenu(id, anchor) {
-  const x = acctGroups((S.snap && S.snap.lines) || []).find(y => y.id === id); if (!x) return;
-  const items = [{ label: x.name + ' (' + rangeText(x.nums) + ')', disabled: true }, '-'];
-  if (x.closed < x.nums.length) items.push({ label: 'Close all ' + x.name + ' lines', run: () => act('/api/account/open', { id, open: false }, x.name + ' closed: new callers get busy') });
-  if (x.closed > 0) items.push({ label: 'Open all ' + x.name + ' lines', run: () => act('/api/account/open', { id, open: true }, x.name + ' open') });
-  openMenu(anchor, items);
+function openLinesMenu() {
+  const g = acctGroups((S.snap && S.snap.lines) || []);
+  if (!g.length) { toast('No SIP accounts with lines yet.'); return; }
+  const anyClosed = g.some(x => x.closed), anyOpen = g.some(x => x.closed < x.nums.length);
+  const items = [
+    { label: 'Open all lines', disabled: !anyClosed, run: async () => { if (await setAccounts(g, true)) toast('All lines open'); } },
+    { label: 'Close all lines', disabled: !anyOpen, run: async () => { if (await setAccounts(g, false)) toast('All lines closed: new callers get busy'); } },
+    '-'
+  ];
+  for (const x of g) {
+    const open = x.closed === 0, part = x.closed > 0 && x.closed < x.nums.length;
+    items.push({ label: (open ? '☑ ' : part ? '◩ ' : '☐ ') + x.name + ' (' + rangeText(x.nums) + ')' + (part ? ', ' + x.closed + ' closed' : ''),
+      run: () => act('/api/account/open', { id: x.id, open: !open }, open ? x.name + ' closed: new callers get busy' : x.name + ' open') });
+  }
+  openMenu($('#tb-lines'), items);
+}
+$('#tb-lines').onclick = () => openLinesMenu();
+function renderLinesBadge() {
+  const ls = ((S.snap && S.snap.lines) || []).filter(l => !l.notSetUp);
+  const n = ls.filter(l => l.closed).length, b = $('#tb-lines-badge');
+  b.hidden = !n; b.textContent = n === ls.length && n ? 'all closed' : n + ' closed';
 }
 const FLAGS = ['', 'Regular', 'Prize winner', 'Alert', 'Banned'];
 function flagTag(f) { return f ? `<span class="ftag f-${f.replace(/\s+/g, '')}">${esc(f.toUpperCase())}</span>` : ''; }
@@ -545,7 +557,7 @@ $('#tb-power').onclick = () => {
 
 /* ---------------- menus ---------------- */
 function closeMenu() { $('#menuHost').innerHTML = ''; }
-document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power') && !e.target.closest('#userPill') && !e.target.closest('.acct')) closeMenu(); });
+document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.closest('.menu') && !e.target.closest('#tb-tools') && !e.target.closest('#tb-power') && !e.target.closest('#userPill') && !e.target.closest('#tb-lines')) closeMenu(); });
 function openMenu(anchor, items) {
   const r = anchor.getBoundingClientRect();
   const host = $('#menuHost');

@@ -3,6 +3,14 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## Next version (not released yet)
+
+**Changed**
+- **Lines button in the toolbar.** Opening and closing lines moved from the buttons above the
+  lines to a *Lines* button in the top toolbar. Its menu has *Open all lines*, *Close all lines*
+  and a tick box for each SIP account (ticked = open). A red badge on the button shows how many
+  lines are closed. Right-click a line to close just that one, as before.
+
 ## 0.3.1 (2026-11-28)
 
 **New**

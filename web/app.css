@@ -425,3 +425,6 @@ html[data-style="studio"] th{background:var(--panel)}
 .sw.studio{background:#0f1216}.sw.studio i{background:#1c2128;border-left:4px solid #22b363;height:14px;border-radius:4px}.sw.studio i:first-child{height:8px;border-left-color:#4b8bff}
 .lines .lb{min-height:46px}
 html[data-style="studio"] .toast,html[data-style="studio"] #toast{background:#e9eef3;color:#0f1216}
+.tb{position:relative}
+.tb-badge{position:absolute;top:1px;right:2px;background:var(--ring);color:#fff;font-size:9.5px;font-weight:700;border-radius:999px;padding:0 5px;line-height:15px;white-space:nowrap}
+html[data-style="studio"] .tb-badge{position:static;margin-left:2px}
