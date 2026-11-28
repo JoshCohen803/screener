@@ -3,6 +3,27 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## 0.3.0 (2026-11-28)
+
+**New: everyone signs in**
+- **Login screen.** Nothing shows until someone signs in with their username and password.
+- **Built-in admin login.** The username is *admin* and the password is your existing Admin
+  password. On a fresh install, the first screen on the Screener PC asks you to choose it.
+- **Users** (Tools > Admin > Users). Add people with a username, password and role, change their
+  role, set a new password when someone forgets theirs, or remove them. Changing or removing a
+  login signs that person out on every screen. Passwords are stored scrambled, never readable.
+- **Roles.**
+  - *Screener*: lines, call details, chat, Call Log and Saved Callers. Can also put callers on
+    Device 1 (you can turn that off in Users).
+  - *Host*: everything a Screener can do, plus turning the phones off or restarting them.
+  - *Admin*: everything, including Admin settings, with no separate unlock.
+- **Your name in chat** is your username. Click your name at the top right to change your
+  password or sign out.
+- **Screens stay signed in**, even through Screener restarts and updates, until someone signs out.
+
+**Removed**
+- The shared Host and Screener passwords and the *Enable Admin* unlock.
+
 ## 0.2.5 (2026-11-28)
 
 **New**

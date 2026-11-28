@@ -2,7 +2,9 @@ package main
 
 import (
 	"archive/zip"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,22 +20,29 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 //go:embed web
 var webFiles embed.FS
 
+// session is one signed-in browser. It stays signed in until Sign out (or the user is changed
+// or removed), and survives Screener restarts (kept in sessions.json, by token hash only).
 type session struct {
-	role    string // "host" or "screener" (signed in to the screen), or ""
-	admin   bool
-	expires time.Time
+	User    string    `json:"user"`
+	Gen     int       `json:"gen"`
+	Expires time.Time `json:"expires"`
 }
 
-var accentRe = regexp.MustCompile(`^#[0-9a-f]{6}$`)
+// actor is the signed-in user behind a request.
+type actor struct {
+	Name string
+	Role string
+}
 
-var roleNames = map[string]string{"host": "Host", "screener": "Screener", "admin": "Admin"}
+func (a *actor) admin() bool { return a != nil && a.Role == RoleAdmin }
+func (a *actor) host() bool  { return a != nil && (a.Role == RoleHost || a.Role == RoleAdmin) }
+
+var accentRe = regexp.MustCompile(`^#[0-9a-f]{6}$`)
 
 type chatMsg struct {
 	ID   int64  `json:"id"`
@@ -56,6 +65,7 @@ type Web struct {
 
 func NewWeb(a *App) *Web {
 	w := &Web{app: a, mux: http.NewServeMux(), sess: map[string]*session{}, fails: map[string][]time.Time{}, chatSubs: map[chan chatMsg]struct{}{}}
+	w.loadSessions()
 	sub, _ := fs.Sub(webFiles, "web")
 	static := http.FileServer(http.FS(sub))
 	w.mux.Handle("/", http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -86,7 +96,8 @@ func NewWeb(a *App) *Web {
 	w.mux.HandleFunc("/api/admin/linetest", w.admin(w.hLineTest))
 	w.mux.HandleFunc("/api/admin/testrecordings", w.admin(w.hTestRecordings))
 	w.mux.HandleFunc("/api/admin/settings", w.admin(w.hSettings))
-	w.mux.HandleFunc("/api/admin/password", w.admin(w.hPassword))
+	w.mux.HandleFunc("/api/admin/users", w.admin(w.hUsers))
+	w.mux.HandleFunc("/api/password", w.screen(w.hMyPassword))
 	w.mux.HandleFunc("/api/admin/restart", w.admin(w.hRestart))
 	w.mux.HandleFunc("/api/admin/audiocheck", w.admin(w.hAudioCheck))
 	w.mux.HandleFunc("/api/admin/logs", w.admin(w.hLogs))
@@ -145,43 +156,80 @@ func readJSON(r *http.Request, v any) error {
 	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
 }
 
-func (w *Web) getSession(r *http.Request) *session {
-	c, err := r.Cookie("ps_session")
+const sessionLife = 400 * 24 * time.Hour
+
+func tokenKey(tok string) string {
+	h := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(h[:])
+}
+
+func (w *Web) sessionsFile() string { return filepath.Join(w.app.paths.DataDir, "sessions.json") }
+
+func (w *Web) loadSessions() {
+	b, err := os.ReadFile(w.sessionsFile())
 	if err != nil {
-		return nil
+		return
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	s := w.sess[c.Value]
-	if s == nil || time.Now().After(s.expires) {
-		delete(w.sess, c.Value)
-		return nil
+	m := map[string]*session{}
+	if json.Unmarshal(b, &m) == nil {
+		for k, v := range m {
+			if v != nil && time.Now().Before(v.Expires) {
+				w.sess[k] = v
+			}
+		}
 	}
-	s.expires = time.Now().Add(14 * 24 * time.Hour)
-	return s
 }
 
-func (w *Web) ensureSession(rw http.ResponseWriter, r *http.Request) *session {
-	if s := w.getSession(r); s != nil {
-		return s
+// saveSessionsLocked writes the signed-in browsers (token hashes only). w.mu must be held.
+func (w *Web) saveSessionsLocked() {
+	b, _ := json.Marshal(w.sess)
+	tmp := w.sessionsFile() + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, w.sessionsFile())
 	}
-	tok := randomHex(24)
-	s := &session{expires: time.Now().Add(14 * 24 * time.Hour)}
+}
+
+// current returns the signed-in user for this request, or nil.
+func (w *Web) current(r *http.Request) *actor {
+	c, err := r.Cookie("ps_session")
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	k := tokenKey(c.Value)
 	w.mu.Lock()
-	w.sess[tok] = s
+	s := w.sess[k]
 	w.mu.Unlock()
-	http.SetCookie(rw, &http.Cookie{Name: "ps_session", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 14 * 24 * 3600})
-	return s
+	if s == nil || time.Now().After(s.Expires) {
+		return nil
+	}
+	us := w.app.settings.Get().Users
+	i := findUser(us, s.User)
+	if i < 0 || us[i].Gen != s.Gen {
+		w.mu.Lock()
+		delete(w.sess, k)
+		w.saveSessionsLocked()
+		w.mu.Unlock()
+		return nil
+	}
+	return &actor{Name: us[i].Name, Role: us[i].Role}
 }
 
-func (w *Web) screenOK(r *http.Request) bool {
-	st := w.app.settings.Get()
-	if st.HostHash == "" && st.ScreenerHash == "" {
-		return true
+func (w *Web) signIn(rw http.ResponseWriter, r *http.Request, u User) {
+	tok := randomHex(24)
+	w.mu.Lock()
+	if c, err := r.Cookie("ps_session"); err == nil {
+		delete(w.sess, tokenKey(c.Value))
 	}
-	s := w.getSession(r)
-	return s != nil && (s.role != "" || s.admin)
+	w.sess[tokenKey(tok)] = &session{User: u.Name, Gen: u.Gen, Expires: time.Now().Add(sessionLife)}
+	w.saveSessionsLocked()
+	w.mu.Unlock()
+	http.SetCookie(rw, &http.Cookie{Name: "ps_session", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionLife.Seconds())})
 }
+
+// needsSetup is true until the built-in admin account has a password.
+func (w *Web) needsSetup() bool { return findUser(w.app.settings.Get().Users, adminUser) < 0 }
+
+func (w *Web) screenOK(r *http.Request) bool { return w.current(r) != nil }
 
 func (w *Web) screen(h http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
@@ -195,28 +243,41 @@ func (w *Web) screen(h http.HandlerFunc) http.HandlerFunc {
 
 func (w *Web) admin(h http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
-		s := w.getSession(r)
-		if s == nil || !s.admin {
-			writeErr(rw, http.StatusUnauthorized, "Admin is locked. Use Tools > Enable Admin.")
+		if !w.current(r).admin() {
+			writeErr(rw, http.StatusUnauthorized, "Only an Admin login can do this.")
 			return
 		}
 		h(rw, r)
 	}
 }
 
-// control allows the Host (and Admin) to stop, restart or reconnect the phones.
-// With no Host or Screener password set, everyone on the screen counts as Host.
+// control allows Host and Admin logins to stop, restart or reconnect the phones.
 func (w *Web) control(h http.HandlerFunc) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
-		st := w.app.settings.Get()
-		s := w.getSession(r)
-		ok := (s != nil && (s.admin || s.role == "host")) || (st.HostHash == "" && st.ScreenerHash == "" && (s == nil || s.role != "screener"))
-		if !ok {
-			writeErr(rw, http.StatusUnauthorized, "Only the Host or Admin can do this.")
+		if !w.current(r).host() {
+			writeErr(rw, http.StatusUnauthorized, "Only a Host or Admin login can do this.")
 			return
 		}
 		h(rw, r)
 	}
+}
+
+// canDevice1 says whether this login may put callers on Device 1 (on air) or take them off.
+func (w *Web) canDevice1(r *http.Request) bool {
+	a := w.current(r)
+	return a.host() || (a != nil && !w.app.settings.Get().ScreenerNoDevice1)
+}
+
+const noDevice1 = "Your login can't put callers on Device 1 or take them off (Admin > Users)."
+
+// onDevice1 says whether line n has a caller on Device 1.
+func (w *Web) onDevice1(n int) bool {
+	for _, l := range w.app.engine.Current().Lines {
+		if l.N == n && l.State == StConnected && l.Device == DevDevice1 {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Web) hReconnect(rw http.ResponseWriter, r *http.Request) {
@@ -258,25 +319,15 @@ func (w *Web) addFail(ip string) {
 
 // who names the person acting, for the logs: their login and their computer.
 func (w *Web) who(r *http.Request) string {
-	if s := w.getSession(r); s != nil {
-		switch {
-		case s.role != "":
-			return roleNames[s.role] + " at " + clientIP(r)
-		case s.admin:
-			return "Admin at " + clientIP(r)
-		}
+	if a := w.current(r); a != nil {
+		return a.Name + " (" + roleLabel(a.Role) + ") at " + clientIP(r)
 	}
 	return "screen at " + clientIP(r)
 }
 
 func (w *Web) chatName(r *http.Request) string {
-	if s := w.getSession(r); s != nil {
-		if s.role != "" {
-			return roleNames[s.role]
-		}
-		if s.admin {
-			return "Admin"
-		}
+	if a := w.current(r); a != nil {
+		return a.Name
 	}
 	return "Screen"
 }
@@ -285,29 +336,25 @@ func (w *Web) chatName(r *http.Request) string {
 
 func (w *Web) hSession(rw http.ResponseWriter, r *http.Request) {
 	st := w.app.settings.Get()
-	s := w.getSession(r)
-	writeJSON(rw, map[string]any{
-		"hostSet":     st.HostHash != "",
-		"screenerSet": st.ScreenerHash != "",
-		"loginsSet":   st.HostHash != "" || st.ScreenerHash != "",
-		"screenOK":    w.screenOK(r),
-		"role": func() string {
-			if s != nil {
-				return s.role
-			}
-			return ""
-		}(),
-		"admin":    s != nil && s.admin,
-		"adminSet": st.AdminHash != "",
+	a := w.current(r)
+	out := map[string]any{
+		"setup":    w.needsSetup(),
+		"screenOK": a != nil,
 		"local":    isLocal(r),
 		"version":  Version,
 		"accent":   st.Accent,
-	})
+		"user":     "", "role": "", "admin": false, "host": false, "device1": false,
+	}
+	if a != nil {
+		out["user"], out["role"], out["admin"], out["host"] = a.Name, a.Role, a.admin(), a.host()
+		out["device1"] = a.host() || !st.ScreenerNoDevice1
+	}
+	writeJSON(rw, out)
 }
 
 func (w *Web) hLogin(rw http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Kind     string `json:"kind"`
+		User     string `json:"user"`
 		Password string `json:"password"`
 	}
 	if err := readJSON(r, &req); err != nil {
@@ -319,58 +366,33 @@ func (w *Web) hLogin(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 429, "Too many wrong passwords. Wait 5 minutes.")
 		return
 	}
-	st := w.app.settings.Get()
-	var hash string
-	switch req.Kind {
-	case "admin":
-		hash = st.AdminHash
-		if hash == "" {
-			writeErr(rw, 400, "No admin password yet. Create one first.")
-			return
-		}
-	case "host":
-		hash = st.HostHash
-	case "screener":
-		hash = st.ScreenerHash
-	default:
-		writeErr(rw, 400, "unknown login")
-		return
-	}
-	// A Host or Screener login with no password set signs in without one.
-	if hash != "" && bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) != nil {
+	u, ok := checkUser(w.app.settings.Get().Users, req.User, req.Password)
+	if !ok {
 		w.addFail(ip)
-		w.app.log.User("Wrong %s password from %s", req.Kind, ip)
-		writeErr(rw, 401, "Wrong password.")
+		w.app.log.User("Wrong username or password from %s (username %q)", ip, clean(req.User, 40))
+		writeErr(rw, 401, "Wrong username or password.")
 		return
 	}
-	s := w.ensureSession(rw, r)
-	w.mu.Lock()
-	if req.Kind == "admin" {
-		s.admin = true
-	} else {
-		s.role = req.Kind
-	}
-	w.mu.Unlock()
-	w.app.log.User("%s signed in (%s)", ip, req.Kind)
+	w.signIn(rw, r, u)
+	w.app.log.User("%s signed in at %s (%s)", u.Name, ip, roleLabel(u.Role))
 	writeJSON(rw, map[string]bool{"ok": true})
 }
 
 func (w *Web) hLogout(rw http.ResponseWriter, r *http.Request) {
-	var req struct {
-		AdminOnly bool `json:"adminOnly"`
-	}
-	_ = readJSON(r, &req)
-	if s := w.getSession(r); s != nil {
-		w.mu.Lock()
-		s.admin = false
-		if !req.AdminOnly {
-			s.role = ""
+	if c, err := r.Cookie("ps_session"); err == nil {
+		if a := w.current(r); a != nil {
+			w.app.log.User("%s signed out at %s", a.Name, clientIP(r))
 		}
+		w.mu.Lock()
+		delete(w.sess, tokenKey(c.Value))
+		w.saveSessionsLocked()
 		w.mu.Unlock()
 	}
+	http.SetCookie(rw, &http.Cookie{Name: "ps_session", Value: "", Path: "/", MaxAge: -1})
 	writeJSON(rw, map[string]bool{"ok": true})
 }
 
+// hAdminSetup sets the built-in admin account's password on a fresh install (on the PC itself).
 func (w *Web) hAdminSetup(rw http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Password string `json:"password"`
@@ -379,25 +401,139 @@ func (w *Web) hAdminSetup(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 400, err.Error())
 		return
 	}
-	if w.app.settings.Get().AdminHash != "" {
-		writeErr(rw, 400, "An admin password already exists.")
+	if !w.needsSetup() {
+		writeErr(rw, 400, "The admin account is already set up.")
 		return
 	}
 	if !isLocal(r) {
-		writeErr(rw, 403, "Create the admin password on the Screener PC itself.")
+		writeErr(rw, 403, "Set the admin password on the Screener PC itself.")
 		return
 	}
 	if len(req.Password) < 6 {
 		writeErr(rw, 400, "Use at least 6 characters.")
 		return
 	}
-	h, _ := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	_ = w.app.settings.Update(func(s *Settings) { s.AdminHash = string(h) })
-	s := w.ensureSession(rw, r)
-	w.mu.Lock()
-	s.admin = true
-	w.mu.Unlock()
-	w.app.log.User("Admin password created from %s", clientIP(r))
+	h, err := hashPassword(req.Password)
+	if err != nil {
+		writeErr(rw, 400, err.Error())
+		return
+	}
+	u := User{Name: adminUser, Role: RoleAdmin, Hash: h, Builtin: true}
+	var exists bool
+	_ = w.app.settings.Update(func(s *Settings) {
+		if findUser(s.Users, adminUser) >= 0 {
+			exists = true
+			return
+		}
+		s.Users = append([]User{u}, s.Users...)
+		syncAdminHash(s)
+	})
+	if exists {
+		writeErr(rw, 400, "The admin account is already set up.")
+		return
+	}
+	w.signIn(rw, r, u)
+	w.app.log.User("Admin account set up from %s", clientIP(r))
+	writeJSON(rw, map[string]bool{"ok": true})
+}
+
+// hUsers lists, adds, edits and removes users (Admin only).
+func (w *Web) hUsers(rw http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		st := w.app.settings.Get()
+		writeJSON(rw, map[string]any{"users": userViews(st.Users), "screenerDevice1": !st.ScreenerNoDevice1})
+		return
+	}
+	var req struct {
+		Action          string `json:"action"`
+		OldName         string `json:"oldName"`
+		Name            string `json:"name"`
+		Role            string `json:"role"`
+		Password        string `json:"password"`
+		ScreenerDevice1 bool   `json:"screenerDevice1"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(rw, 400, "bad request")
+		return
+	}
+	me := w.current(r)
+	var verr error
+	err := w.app.settings.Update(func(s *Settings) {
+		if req.Action == "options" {
+			s.ScreenerNoDevice1 = !req.ScreenerDevice1
+			return
+		}
+		if req.Action != "add" && strings.EqualFold(req.OldName, me.Name) && req.Role != "" && req.Role != RoleAdmin {
+			verr = errors.New("You can't take Admin away from yourself. Sign in as another Admin to do that.")
+			return
+		}
+		if req.Action == "delete" && strings.EqualFold(req.OldName, me.Name) {
+			verr = errors.New("You can't remove the login you're using.")
+			return
+		}
+		next := *s
+		next.Users = append([]User(nil), s.Users...)
+		if verr = applyUserChange(&next, req.Action, req.OldName, req.Name, req.Role, req.Password); verr == nil {
+			s.Users = next.Users
+			syncAdminHash(s)
+		}
+	})
+	if verr != nil {
+		writeErr(rw, 400, verr.Error())
+		return
+	}
+	if err != nil {
+		writeErr(rw, 500, "Couldn't save: "+err.Error())
+		return
+	}
+	switch req.Action {
+	case "options":
+		w.app.log.User("%s set Screeners can use Device 1: %v", w.who(r), req.ScreenerDevice1)
+	case "add":
+		w.app.log.User("%s added user %q (%s)", w.who(r), req.Name, roleLabel(req.Role))
+	case "delete":
+		w.app.log.User("%s removed user %q", w.who(r), req.OldName)
+	default:
+		w.app.log.User("%s changed user %q (role %q, new password %v)", w.who(r), req.OldName, req.Role, req.Password != "")
+	}
+	writeJSON(rw, map[string]bool{"ok": true})
+}
+
+// hMyPassword lets anyone signed in change their own password.
+func (w *Web) hMyPassword(rw http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Old string `json:"old"`
+		New string `json:"new"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(rw, 400, "bad request")
+		return
+	}
+	a := w.current(r)
+	if _, ok := checkUser(w.app.settings.Get().Users, a.Name, req.Old); !ok {
+		w.addFail(clientIP(r))
+		writeErr(rw, 401, "Your current password is wrong.")
+		return
+	}
+	var verr error
+	_ = w.app.settings.Update(func(s *Settings) {
+		next := *s
+		next.Users = append([]User(nil), s.Users...)
+		if verr = applyUserChange(&next, "edit", a.Name, "", "", req.New); verr == nil {
+			s.Users = next.Users
+			syncAdminHash(s)
+		}
+	})
+	if verr != nil {
+		writeErr(rw, 400, verr.Error())
+		return
+	}
+	// Keep this browser signed in with the new password.
+	us := w.app.settings.Get().Users
+	if i := findUser(us, a.Name); i >= 0 {
+		w.signIn(rw, r, us[i])
+	}
+	w.app.log.User("%s changed their password", w.who(r))
 	writeJSON(rw, map[string]bool{"ok": true})
 }
 
@@ -473,6 +609,10 @@ func (w *Web) hClick(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 400, "bad request")
 		return
 	}
+	if (req.Device == DevDevice1 || w.onDevice1(req.N)) && !w.canDevice1(r) {
+		writeErr(rw, 403, noDevice1)
+		return
+	}
 	if req.Move {
 		w.result(rw, w.app.engine.MoveLine(req.N, req.Device, w.who(r)))
 		return
@@ -488,6 +628,10 @@ func (w *Web) hAnswer(rw http.ResponseWriter, r *http.Request) {
 		writeErr(rw, 400, "bad request")
 		return
 	}
+	if req.Device == DevDevice1 && !w.canDevice1(r) {
+		writeErr(rw, 403, noDevice1)
+		return
+	}
 	w.result(rw, w.app.engine.AnswerNext(req.Device, w.who(r)))
 }
 
@@ -498,6 +642,10 @@ func (w *Web) hDrop(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(rw, 400, "bad request")
+		return
+	}
+	if ((req.N > 0 && w.onDevice1(req.N)) || (req.N <= 0 && req.Device == DevDevice1)) && !w.canDevice1(r) {
+		writeErr(rw, 403, noDevice1)
 		return
 	}
 	if req.N > 0 {
@@ -519,6 +667,10 @@ func (w *Web) hMakeCall(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(r, &req); err != nil || !validDev(req.Device) {
 		writeErr(rw, 400, "bad request")
+		return
+	}
+	if req.Device == DevDevice1 && !w.canDevice1(r) {
+		writeErr(rw, 403, noDevice1)
 		return
 	}
 	w.result(rw, w.app.engine.MakeCall(req.N, req.Number, req.Device, w.who(r)))
@@ -560,7 +712,7 @@ func (w *Web) settingsView() map[string]any {
 		"webPort": s.WebPort, "logDays": s.LogDays, "autoSaveCallers": !s.NoAutoSaveCallers,
 		"providers": provs, "handset": hs, "handsetHasPassword": hasHsPw,
 		"audio": s.Audio, "location": s.Location, "phonesOff": s.PhonesOff,
-		"hostSet": s.HostHash != "", "screenerSet": s.ScreenerHash != "",
+
 		"dataDir": w.app.paths.DataDir, "logDir": w.app.paths.Logs,
 	}
 }
@@ -840,47 +992,6 @@ func applySIP(next *Settings, section string, data json.RawMessage, snap Snapsho
 	return nil
 }
 
-func (w *Web) hPassword(rw http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Kind     string `json:"kind"`
-		Password string `json:"password"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		writeErr(rw, 400, err.Error())
-		return
-	}
-	switch req.Kind {
-	case "admin":
-		if len(req.Password) < 6 {
-			writeErr(rw, 400, "Use at least 6 characters.")
-			return
-		}
-		h, _ := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-		_ = w.app.settings.Update(func(s *Settings) { s.AdminHash = string(h) })
-	case "host", "screener":
-		var h []byte
-		if req.Password != "" {
-			if len(req.Password) < 4 {
-				writeErr(rw, 400, "Use at least 4 characters, or leave it blank for no password.")
-				return
-			}
-			h, _ = bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-		}
-		_ = w.app.settings.Update(func(s *Settings) {
-			if req.Kind == "host" {
-				s.HostHash = string(h)
-			} else {
-				s.ScreenerHash = string(h)
-			}
-		})
-	default:
-		writeErr(rw, 400, "unknown password")
-		return
-	}
-	w.app.log.User("%s changed the %s password", clientIP(r), req.Kind)
-	writeJSON(rw, map[string]bool{"ok": true})
-}
-
 func (w *Web) hRestart(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(rw, 405, "POST only")
@@ -1025,6 +1136,10 @@ func (w *Web) hNext(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(rw, 400, "bad request")
+		return
+	}
+	if !w.canDevice1(r) {
+		writeErr(rw, 403, noDevice1)
 		return
 	}
 	w.result(rw, w.app.engine.Next(req.Bump, w.who(r)))
