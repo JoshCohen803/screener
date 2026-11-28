@@ -3,6 +3,25 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## 0.2.4 (2026-11-28)
+
+**Install this one with Screener-Setup-0.2.4.exe** (not from Admin > Updates). After that,
+updates from inside Screener work.
+
+**New**
+- **Callers save themselves.** When a call ends and you typed a name in Call Details, Screener
+  saves the name, location and point to that number. Next time that number calls, it fills in.
+  A caller's flag and block are kept. Turn it off in Tools > Admin > General settings > Screener.
+- **Saved Callers.** The Directory tab is now called Saved Callers. In Call Details,
+  *Save caller* is the main button (it reads *Update saved caller* for someone already saved),
+  and *Flag / block* opens the full entry.
+
+**Fixed**
+- **In-app updates rolled back on Windows** even though the new version had started fine. The
+  check that the new version is up couldn't reach it on this PC. It now also tries the other
+  local address and asks Windows whether the service is running. The old version runs this
+  check, which is why 0.2.4 has to be installed with the installer once.
+
 ## 0.2.3 (2026-11-28)
 
 **New**

@@ -1105,6 +1105,14 @@ func (e *Engine) finishCall(l *Line, how string) {
 			Account: l.ProviderName, Line: l.N, Direction: l.Direction, Answered: l.answered, Seconds: int(dur.Seconds()), Ended: how}); err != nil {
 			e.log.Error("Couldn't write the call history file: %v", err)
 		}
+		if l.Direction == "in" && !e.settings.Get().NoAutoSaveCallers {
+			saved, err := e.callers.AutoSave(l.Number, l.Name, l.Location, l.Point)
+			if err != nil {
+				e.log.Error("Couldn't save the caller to Saved Callers: %v", err)
+			} else if saved {
+				e.log.Call("Saved caller %s as %q", l.Number, l.Name)
+			}
+		}
 	}
 	wasHandset := l.State == StConnected && l.Device == DevHandset
 	e.clearLine(l)

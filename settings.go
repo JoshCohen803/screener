@@ -93,6 +93,10 @@ type Settings struct {
 
 	LogDays int `json:"logDays"`
 
+	// NoAutoSaveCallers turns off saving a caller's name, location and point to their number
+	// when a call ends (on by default).
+	NoAutoSaveCallers bool `json:"noAutoSaveCallers"`
+
 	// PhonesOff = the phone engine is stopped on purpose (for example so other phone software
 	// can use the SIP ports). A fresh install starts this way.
 	PhonesOff bool `json:"phonesOff"`

@@ -8,7 +8,7 @@ const store = {
 };
 
 /* ---------------- state ---------------- */
-const PANELS = { lines: 'Lines', devices: 'Devices', details: 'Call Details', chat: 'Chat', log: 'Call Log', directory: 'Directory', clock: 'Clock' };
+const PANELS = { lines: 'Lines', devices: 'Devices', details: 'Call Details', chat: 'Chat', log: 'Call Log', directory: 'Saved Callers', clock: 'Clock' };
 const DEFAULT_LAYOUT = { zones: { L1: { tabs: ['lines'], active: 'lines' }, L2: { tabs: ['devices'], active: 'devices' }, R1: { tabs: ['details'], active: 'details' }, R2: { tabs: ['chat', 'log', 'directory', 'clock'], active: 'chat' } }, colL: 42, rowL: 64, rowR: 62, locked: false };
 const S = {
   snap: null, offset: 0, session: null,
@@ -277,7 +277,7 @@ PR.details = () => {
   ${l.state !== 'idle' && (l.flag || l.note || l.calls) ? `<div class="cd-flag">${flagTag(l.flag)} ${l.calls ? `<b>${ordinal(l.calls + 1)} call</b> from this number.` : ''} ${esc(l.note || '')}</div>` : ''}
   <div class="details">
     <div class="field span2"><label for="d-name">Name</label><input type="text" id="d-name" maxlength="80" value="${esc(l.name)}" ${ro}></div>
-    <div class="btns"><button class="btn" id="d-dial">Dial</button>${l.number && l.state !== 'idle' ? '<button class="btn" id="d-save">Save caller</button><button class="btn" id="d-dir">Directory</button>' : ''}${l.notSetUp ? '' : `<button class="btn" id="d-open">${l.closed ? 'Open line' : 'Close line'}</button>`}</div>
+    <div class="btns"><button class="btn" id="d-dial">Dial</button>${l.number && l.state !== 'idle' ? `<button class="btn primary" id="d-save">${S.dirMap && S.dirMap[numKey(l.number)] ? 'Update saved caller' : 'Save caller'}</button><button class="btn" id="d-dir">Flag / block</button>` : ''}${l.notSetUp ? '' : `<button class="btn" id="d-open">${l.closed ? 'Open line' : 'Close line'}</button>`}</div>
     <div class="field"><label for="d-loc">Location</label><input type="text" id="d-loc" maxlength="80" value="${esc(l.location)}" ${ro}></div>
     <div class="field"><label for="d-num">Number</label><input type="text" id="d-num" class="mono" value="${esc(l.number)}" readonly></div>
     <div class="field span2"><label for="d-point">Point</label><textarea id="d-point" rows="2" maxlength="400" ${ro}>${esc(l.point)}</textarea></div>
@@ -292,7 +292,7 @@ PR.details = () => {
   if ($('#d-save')) $('#d-save').onclick = async () => {
     const old = S.dirMap && S.dirMap[numKey(l.number)];
     const entry = { number: l.number, name: $('#d-name').value, location: $('#d-loc').value, flag: old ? old.flag : (l.flag || ''), blocked: old ? old.blocked : false, note: $('#d-point').value || (old ? old.note : '') };
-    try { await api('/api/directory', { action: 'save', entry, oldNumber: old ? old.number : '' }); await loadDir(); toast('Saved: ' + (entry.name || l.number) + ' will show up next time this number calls'); renderPanels(); } catch (e) { toast(e.message, true); }
+    try { clearTimeout(timer); await api('/api/details', { n: l.n, name: entry.name, point: $('#d-point').value, location: entry.location }); await api('/api/directory', { action: 'save', entry, oldNumber: old ? old.number : '' }); await loadDir(); toast('Saved: ' + (entry.name || l.number) + ' will show up next time this number calls'); const sb = $('#d-save'); if (sb) sb.textContent = 'Update saved caller'; renderPanels(); } catch (e) { toast(e.message, true); }
   };
   $('#d-dial').onclick = () => openMakeCall(l.state === 'idle' ? '' : l.number, l.state === 'idle' ? l.n : 0);
   if ($('#d-open')) $('#d-open').onclick = () => setLineOpen(l.n, l.closed);
@@ -349,7 +349,7 @@ function drawLog() {
   const rows = S.logRows || [];
   b.innerHTML = rows.length ? `<table class="ptable"><tbody>${rows.map((r, i) => {
     const d = S.dirMap && S.dirMap[numKey(r.number)];
-    return `<tr><td class="small muted nowrap">${esc(r.time.slice(5, 16))}</td><td><b>${esc(r.name || (d && d.name) || '')}</b>${flagTag(d && d.flag)}<div class="small muted">${esc(r.location)} · ${esc(r.direction === 'out' ? 'called out' : r.ended)}${r.seconds ? ' · ' + fmtSec(r.seconds) : ''}</div></td><td class="mono small nowrap">${esc(r.number)}</td><td class="nowrap"><button class="btn sm" data-cb="${i}">Call back</button> <button class="btn sm" data-fl="${i}" aria-label="Directory">★</button></td></tr>`;
+    return `<tr><td class="small muted nowrap">${esc(r.time.slice(5, 16))}</td><td><b>${esc(r.name || (d && d.name) || '')}</b>${flagTag(d && d.flag)}<div class="small muted">${esc(r.location)} · ${esc(r.direction === 'out' ? 'called out' : r.ended)}${r.seconds ? ' · ' + fmtSec(r.seconds) : ''}</div></td><td class="mono small nowrap">${esc(r.number)}</td><td class="nowrap"><button class="btn sm" data-cb="${i}">Call back</button> <button class="btn sm" data-fl="${i}" aria-label="Save / flag caller">★</button></td></tr>`;
   }).join('')}</tbody></table>` : '<div class="zempty">No calls yet</div>';
   b.querySelectorAll('[data-cb]').forEach(x => x.onclick = () => openMakeCall(rows[+x.dataset.cb].number));
   b.querySelectorAll('[data-fl]').forEach(x => x.onclick = () => { const r = rows[+x.dataset.fl]; openDirEntry(S.dirMap && S.dirMap[numKey(r.number)] || { number: r.number, name: r.name, location: r.location }); });
@@ -358,7 +358,7 @@ function fmtSec(n) { return Math.floor(n / 60) + ':' + String(n % 60).padStart(2
 PR.directory = () => {
   const p = $('#p-directory'); if (!p) return;
   if (!$('#dirQ')) {
-    p.innerHTML = `<div class="plist"><div class="pbar"><input type="search" id="dirQ" placeholder="Search directory" aria-label="Search directory"><button class="btn primary" id="dirAdd">Add</button></div><div class="pbody" id="dirBody"></div></div>`;
+    p.innerHTML = `<div class="plist"><div class="pbar"><input type="search" id="dirQ" placeholder="Search saved callers" aria-label="Search saved callers"><button class="btn primary" id="dirAdd">Add</button></div><div class="pbody" id="dirBody"></div></div>`;
     $('#dirQ').oninput = drawDir;
     $('#dirAdd').onclick = () => openDirEntry({});
     loadDir().then(drawDir);
@@ -369,7 +369,7 @@ function drawDir() {
   const b = $('#dirBody'); if (!b) return;
   const q = ($('#dirQ').value || '').toLowerCase().trim();
   const rows = (S.dir || []).filter(d => !q || (d.name + ' ' + d.location + ' ' + d.number + ' ' + d.flag + ' ' + d.note).toLowerCase().includes(q));
-  b.innerHTML = rows.length ? `<table class="ptable"><tbody>${rows.map((d, i) => `<tr><td><b>${esc(d.name || '(no name)')}</b>${flagTag(d.flag)}${d.blocked ? '<span class="ftag f-Banned">BLOCKED</span>' : ''}<div class="small muted">${esc([d.location, d.note].filter(Boolean).join(' · '))}</div></td><td class="mono small nowrap">${esc(d.number)}</td><td class="nowrap"><button class="btn sm" data-dd="${i}">Dial</button> <button class="btn sm" data-de="${i}">Edit</button></td></tr>`).join('')}</tbody></table>` : `<div class="zempty">${q ? 'No match' : 'The directory is empty'}</div>`;
+  b.innerHTML = rows.length ? `<table class="ptable"><tbody>${rows.map((d, i) => `<tr><td><b>${esc(d.name || '(no name)')}</b>${flagTag(d.flag)}${d.blocked ? '<span class="ftag f-Banned">BLOCKED</span>' : ''}<div class="small muted">${esc([d.location, d.note].filter(Boolean).join(' · '))}</div></td><td class="mono small nowrap">${esc(d.number)}</td><td class="nowrap"><button class="btn sm" data-dd="${i}">Dial</button> <button class="btn sm" data-de="${i}">Edit</button></td></tr>`).join('')}</tbody></table>` : `<div class="zempty">${q ? 'No match' : 'No saved callers yet. Type a name in Call Details and it is saved when the call ends.'}</div>`;
   b.querySelectorAll('[data-dd]').forEach(x => x.onclick = () => openMakeCall(rows[+x.dataset.dd].number));
   b.querySelectorAll('[data-de]').forEach(x => x.onclick = () => openDirEntry(rows[+x.dataset.de]));
 }
@@ -395,7 +395,7 @@ function lineMenu(n, e) {
   const waiting = l.state === 'ringing' || l.state === 'held';
   const items = [];
   if (waiting) items.push(l.queue ? { label: 'Remove from Next', run: () => act('/api/line/queue', { n, on: false }) } : { label: 'Add to Next', run: () => act('/api/line/queue', { n, on: true }, 'Line ' + n + ' added to Next') });
-  if (l.number && l.state !== 'idle') items.push({ label: 'Directory / flag caller...', run: () => openDirEntry(dirFor(l)) });
+  if (l.number && l.state !== 'idle') items.push({ label: 'Save / flag caller...', run: () => openDirEntry(dirFor(l)) });
   if (!l.notSetUp) items.push({ label: l.closed ? 'Open line ' + n : 'Close line ' + n, run: () => setLineOpen(n, l.closed) });
   if (items.length) openMenu(fake, items);
 }
@@ -409,7 +409,7 @@ function nextBump() { return !!store.get('ps-next-bump', false); }
 async function loadDir() { try { const d = await api('/api/directory'); S.dir = d; S.dirMap = Object.fromEntries(d.map(x => [numKey(x.number), x])); } catch (e) {} }
 function openDirEntry(en) {
   const old = en.number && S.dirMap && S.dirMap[numKey(en.number)] ? en.number : '';
-  modal(old ? 'Directory entry' : 'Add to directory', `<div class="form">
+  modal(old ? 'Saved caller' : 'Save a caller', `<div class="form">
       <label for="de-num">Number</label><input type="text" id="de-num" class="mono" maxlength="40" value="${esc(en.number || '')}">
       <label for="de-name">Name</label><input type="text" id="de-name" maxlength="80" value="${esc(en.name || '')}">
       <label for="de-loc">Location</label><input type="text" id="de-loc" maxlength="80" value="${esc(en.location || '')}">
@@ -420,9 +420,9 @@ function openDirEntry(en) {
     `${old ? '<button class="btn danger" id="de-del">Remove</button>' : ''}<button class="btn" data-close>Cancel</button><button class="btn primary" id="de-go">Save</button>`);
   $('#de-go').onclick = async () => {
     const entry = { number: $('#de-num').value, name: $('#de-name').value, location: $('#de-loc').value, flag: $('#de-flag').value, blocked: $('#de-block').checked, note: $('#de-note').value };
-    try { await api('/api/directory', { action: 'save', entry, oldNumber: old }); closeModal(); toast('Directory saved'); await loadDir(); renderPanels(); } catch (e) { $('#de-err').textContent = e.message; }
+    try { await api('/api/directory', { action: 'save', entry, oldNumber: old }); closeModal(); toast('Caller saved'); await loadDir(); renderPanels(); } catch (e) { $('#de-err').textContent = e.message; }
   };
-  if ($('#de-del')) $('#de-del').onclick = async () => { try { await api('/api/directory', { action: 'delete', entry: { number: old } }); closeModal(); toast('Removed from directory'); await loadDir(); renderPanels(); } catch (e) { $('#de-err').textContent = e.message; } };
+  if ($('#de-del')) $('#de-del').onclick = async () => { try { await api('/api/directory', { action: 'delete', entry: { number: old } }); closeModal(); toast('Removed from Saved Callers'); await loadDir(); renderPanels(); } catch (e) { $('#de-err').textContent = e.message; } };
 }
 function dropLine(n) {
   const l = L(n);
@@ -692,7 +692,8 @@ async function openGeneral() {
       <label>Registration</label><div class="ro">${esc((S.snap.devices || []).find(d => d.id === 'handset')?.status || '')}</div>` },
     { name: 'Screener', html: `
       ${fld('Screen port (web)', 'g-port', s.webPort, 'number')}
-      ${fld('Keep log files for (days)', 'g-days', s.logDays, 'number')}` }
+      ${fld('Keep log files for (days)', 'g-days', s.logDays, 'number')}
+      ${chk('Save callers automatically: when a call ends, the name, location and point typed in Call Details are saved to that number', 'g-auto', s.autoSaveCallers !== false)}` }
   ], async b => {
     const [lo, hs, g] = b;
     await api('/api/admin/settings', { section: 'location', data: { countryCode: val(lo, 'lo-cc'), internationalCode: val(lo, 'lo-ic'), longDistanceCode: val(lo, 'lo-ld'), localAreaCode: val(lo, 'lo-ac'), minDigits: num(lo, 'lo-md'), withheldNumbers: val(lo, 'lo-wh') } });
@@ -701,7 +702,7 @@ async function openGeneral() {
     let r = null;
     if (changed) r = await api('/api/admin/settings', { section: 'handset', data: hsData });
     const newPort = num(g, 'g-port');
-    await api('/api/admin/settings', { section: 'general', data: { webPort: newPort, logDays: num(g, 'g-days') } });
+    await api('/api/admin/settings', { section: 'general', data: { webPort: newPort, logDays: num(g, 'g-days'), autoSaveCallers: ck(g, 'g-auto') } });
     if (newPort !== s.webPort) { closeModal(); modal('Screen port changed', `<p style="margin:0">http://${esc(location.hostname)}:${newPort}/</p>`); return; }
     afterSave(r);
   });
@@ -882,7 +883,7 @@ async function openUpdates() {
   const last = st.last ? `<div class="note ${st.last.ok ? 'info' : 'lock'}">Last update (${esc(st.last.time)}): ${esc(st.last.message)}</div>` : '';
   modal('Updates', `<div class="kv"><span>Installed</span><span><b>${esc(st.version)}</b></span><span>Source</span><span class="mono small">${esc(st.source ? 'github.com/' + st.source : '(none)')}</span></div>
     ${last}
-    <p class="small muted" style="margin:10px 0">Screener only contacts GitHub when you click Check. Updating keeps all settings, SIP accounts, call history, directory and logs. Screener restarts during an update (about 30 seconds) and cuts off any calls.</p>
+    <p class="small muted" style="margin:10px 0">Screener only contacts GitHub when you click Check. Updating keeps all settings, SIP accounts, call history, saved callers and logs. Screener restarts during an update (about 30 seconds) and cuts off any calls.</p>
     <div class="section-t">Go back</div>
     ${st.saved.length ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 6px"><button class="btn primary" data-restore="${esc(st.saved[0])}">Go back to ${esc(st.saved[0])} (previous version)</button><span class="small muted">Saved on this PC, no download needed.</span></div>
       ${st.saved.slice(1).map(v => `<div style="display:flex;gap:8px;align-items:center;margin:4px 0"><span class="small">Also saved: ${esc(v)}</span><button class="btn sm" data-restore="${esc(v)}">Go back to ${esc(v)}</button></div>`).join('')}`
@@ -916,7 +917,7 @@ function cmpV(a, b) { const x = a.split('.').map(Number), y = b.split('.').map(N
 
 function openBackup() {
   modal('Settings backup', `<div class="section-t">Save a backup</div>
-    <p class="small muted" style="margin:0 0 8px">One file with all settings, SIP accounts and the directory. Keep it off this PC (USB stick or shared drive).</p>
+    <p class="small muted" style="margin:0 0 8px">One file with all settings, SIP accounts and saved callers. Keep it off this PC (USB stick or shared drive).</p>
     <div class="form">
       <label for="bk-pw">Backup password</label><input type="password" id="bk-pw" autocomplete="new-password" placeholder="(optional) needed to include SIP logins">
       <span></span><label class="chk"><input type="checkbox" id="bk-hist"> Include call history</label>
@@ -949,7 +950,7 @@ function openBackup() {
         <span>SIP logins</span><span>${sm.hasLogins ? 'Included (needs the backup password)' : 'Not included: accounts with the same name keep this PC\'s logins'}</span></div>
         <div class="form" style="margin-top:8px">
         ${sm.hasLogins ? '<label for="rs-pw">Backup password</label><input type="password" id="rs-pw" autocomplete="off" placeholder="(blank = keep this PC\'s logins)">' : ''}
-        <span></span><label class="chk"><input type="checkbox" id="rs-dir" ${sm.directory ? 'checked' : 'disabled'}> Replace the directory (${sm.directory} entries)</label>
+        <span></span><label class="chk"><input type="checkbox" id="rs-dir" ${sm.directory ? 'checked' : 'disabled'}> Replace saved callers (${sm.directory} entries)</label>
         <span></span><label class="chk"><input type="checkbox" id="rs-hist" ${sm.history ? '' : 'disabled'}> Replace the call history (${sm.history} calls)</label>
         <span></span><div><button class="btn danger" id="rs-go">Restore</button></div></div>`;
       $('#rs-go').onclick = async () => {

@@ -80,6 +80,20 @@ func stopScreener(int) error {
 	return nil
 }
 
+// screenerRunning reports whether the Windows service says it is running.
+func screenerRunning() bool {
+	return withService(func(s *mgr.Service) error {
+		st, err := s.Query()
+		if err != nil {
+			return err
+		}
+		if st.State != svc.Running {
+			return fmt.Errorf("state %d", st.State)
+		}
+		return nil
+	}) == nil
+}
+
 func startScreener(string) error {
 	return withService(func(s *mgr.Service) error { return s.Start() })
 }

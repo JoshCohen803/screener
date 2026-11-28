@@ -53,3 +53,5 @@ func startScreener(installDir string) error {
 }
 
 func setInstalledVersion(string) {}
+
+func screenerRunning() bool { return true }

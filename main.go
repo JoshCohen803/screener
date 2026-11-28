@@ -83,7 +83,21 @@ type localStatus struct {
 	ActiveCalls  int    `json:"activeCalls"`
 }
 
+// localHosts are tried in order: another program on this PC may own 127.0.0.1 on the same port
+// (Windows then sends IPv4 there), while Screener still answers on ::1.
+var localHosts = []string{"127.0.0.1", "[::1]"}
+
 func localCall(port int, method, path string, body any, out any) error {
+	var err error
+	for _, h := range localHosts {
+		if err = localCallHost(h, port, method, path, body, out); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func localCallHost(host string, port int, method, path string, body any, out any) error {
 	var rd *bytes.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -91,10 +105,10 @@ func localCall(port int, method, path string, body any, out any) error {
 	} else {
 		rd = bytes.NewReader(nil)
 	}
-	req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), rd)
+	req, _ := http.NewRequest(method, fmt.Sprintf("http://%s:%d%s", host, port, path), rd)
 	req.Header.Set("X-PS", "1")
 	req.Header.Set("Content-Type", "application/json")
-	c := &http.Client{Timeout: 10 * time.Second}
+	c := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	resp, err := c.Do(req)
 	if err != nil {
 		return err
