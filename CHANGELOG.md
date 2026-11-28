@@ -3,7 +3,19 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
-## Next version (not released yet)
+## 0.3.2 (2026-11-28)
+
+**New**
+- **Tiles look.** A completely different layout, not just different colours. The buttons move
+  to a dark rail down the left side, the clock gets big at the top, and each line becomes a
+  large square tile (number top left, caller details top right, line name in big letters,
+  Handset and Device 1 buttons along the bottom). Bold black outlines and square corners; held
+  and closed lines are striped so they stand out. Pick it in Tools > Admin > *Look and accent
+  colour*, alongside Classic and Studio. Works with any accent colour.
+- **Station logo.** Tools > Admin > *Station logo* lets you upload your station's logo. It shows
+  at the top right of every screen and on the sign-in page. Best size: a PNG with a transparent
+  background, about 400 x 120 pixels (it's shown about 40 pixels tall). PNG, JPG or WebP up to
+  1 MB. *Remove* takes it off again.
 
 **Changed**
 - **Lines button in the toolbar.** Opening and closing lines moved from the buttons above the

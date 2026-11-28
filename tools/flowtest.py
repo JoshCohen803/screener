@@ -325,6 +325,19 @@ call("/api/admin/phones-off", {"on": False}); wait(2.5)
 _, s = lines()
 check("phones on starts it again", s["engineState"] == "running")
 
+# look and station logo
+import base64
+check("style tiles accepted", call("/api/admin/settings", {"section": "style", "data": {"style": "tiles"}}).get("ok"))
+check("unknown style refused", "error" in call("/api/admin/settings", {"section": "style", "data": {"style": "neon"}}))
+check("logo: not an image refused", "error" in call("/api/admin/logo", {"data": base64.b64encode(b"hello world, not a picture").decode()}))
+png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+check("logo: PNG accepted", call("/api/admin/logo", {"data": base64.b64encode(png).decode()}).get("ok"))
+lv = call("/api/session").get("logoVer", 0)
+with op.open(BASE + "/api/logo?v=%d" % lv) as r: got = r.read(); ctype = r.headers.get("Content-Type", "")
+check("logo served back", got == png and ctype.startswith("image/png"))
+check("logo: remove", call("/api/admin/logo", {"data": ""}).get("ok") and call("/api/session").get("logoVer", 0) == 0)
+call("/api/admin/settings", {"section": "style", "data": {"style": ""}})
+
 # settings backup
 def raw(path, body):
     req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(), headers={"X-PS": "1", "Content-Type": "application/json"})

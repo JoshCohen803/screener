@@ -108,6 +108,8 @@ type Settings struct {
 	Accent string `json:"accent"`
 	// Style is the screen's look: "" (Classic) or "studio".
 	Style string `json:"style"`
+	// LogoVer changes each time the station logo (data folder, public/logo) is replaced; 0 = none.
+	LogoVer int64 `json:"logoVer"`
 
 	// PhonesOff = the phone engine is stopped on purpose (for example so other phone software
 	// can use the SIP ports). A fresh install starts this way.

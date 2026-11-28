@@ -7,7 +7,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 };
 
-if (store.get('ps-style', '') === 'studio') document.documentElement.dataset.style = 'studio';
+{ const st0 = store.get('ps-style', ''); if (st0 === 'studio' || st0 === 'tiles') document.documentElement.dataset.style = st0; }
 
 /* ---------------- state ---------------- */
 const PANELS = { lines: 'Lines', devices: 'Devices', details: 'Call Details', chat: 'Chat', log: 'Call Log', directory: 'Saved Callers', clock: 'Clock' };
@@ -55,7 +55,7 @@ function toast(m, bad) {
 /* ---------------- session / login ---------------- */
 async function checkSession() {
   try { S.session = await api('/api/session'); } catch (e) { setTimeout(checkSession, 3000); return; }
-  applyAccent(S.session.accent || ''); applyStyle(S.session.style || '');
+  applyAccent(S.session.accent || ''); applyStyle(S.session.style || ''); applyLogo(S.session.logoVer || 0);
   renderUserPill();
   if (S.session.setup) { stopLive(); if (!$('#setupForm')) showSetup(); return; }
   if (!S.session.screenOK) { stopLive(); if (!$('#loginForm')) showLogin(); return; }
@@ -70,7 +70,8 @@ function renderUserPill() {
 function roleName(r) { return r === 'admin' ? 'Admin' : r === 'host' ? 'Host' : 'Screener'; }
 function showLogin() {
   const last = store.get('ps-user', '');
-  $('#loginHost').innerHTML = `<div class="login"><form class="card" id="loginForm"><h1><img src="icon.svg" alt="" class="lmark">Screener</h1>
+  const lv = (S.session && S.session.logoVer) || 0;
+  $('#loginHost').innerHTML = `<div class="login"><form class="card" id="loginForm">${lv ? `<img class="login-logo" src="${logoURL(lv)}" alt="Station logo" onerror="this.remove()">` : ''}<h1><img src="icon.svg" alt="" class="lmark">Screener</h1>
     <div class="field"><label for="luser">Username</label><input type="text" id="luser" autocomplete="username" autocapitalize="off" spellcheck="false" value="${esc(last)}"></div>
     <div class="field"><label for="lpw">Password</label><input type="password" id="lpw" autocomplete="current-password"></div>
     <div class="err-text" id="lerr" role="alert"></div><button class="btn primary">Sign in</button>
@@ -121,7 +122,7 @@ function connect() {
     const snap = JSON.parse(ev.data);
     S.offset = snap.now - Date.now();
     S.snap = snap;
-    applyAccent(snap.accent || ''); applyStyle(snap.style || '');
+    applyAccent(snap.accent || ''); applyStyle(snap.style || ''); applyLogo(snap.logoVer || 0);
     S.disconnected = false;
     for (const a of snap.alerts || []) {
       if (a.id > S.seenAlert) { if (!S.firstSnap) toast(a.text, true); S.seenAlert = a.id; }
@@ -561,7 +562,9 @@ document.addEventListener('pointerdown', e => { if (e.button === 0 && !e.target.
 function openMenu(anchor, items) {
   const r = anchor.getBoundingClientRect();
   const host = $('#menuHost');
-  host.innerHTML = `<div class="menu" role="menu" style="left:${Math.min(r.left, window.innerWidth - 260)}px;top:${r.bottom + 4}px">${items.map((it, i) =>
+  const rail = document.documentElement.dataset.style === 'tiles' && anchor.closest && anchor.closest('.toolbar') && !anchor.closest('.tb-right');
+  const mx = rail ? r.right + 6 : Math.min(r.left, window.innerWidth - 260), my = rail ? Math.min(r.top, window.innerHeight - 320) : r.bottom + 4;
+  host.innerHTML = `<div class="menu" role="menu" style="left:${mx}px;top:${my}px">${items.map((it, i) =>
     it === '-' ? '<hr>' : it.sub ? `<div class="sub">${it.sub.map((s, j) => `<button role="menuitem" data-mi="${i}.${j}" ${s.disabled ? 'disabled' : ''}>${esc(s.label)}${s.hint ? `<span class="lock">${esc(s.hint)}</span>` : ''}</button>`).join('')}</div>`
       : `<button role="menuitem" data-mi="${i}" ${it.disabled ? 'disabled' : ''}>${esc(it.label)}${it.hint ? `<span class="lock">${esc(it.hint)}</span>` : ''}</button>`).join('')}</div>`;
   host.querySelectorAll('[data-mi]').forEach(b => b.onclick = () => {
@@ -588,7 +591,8 @@ $('#tb-tools').onclick = () => {
       { label: 'Config/log files...', disabled: !admin, hint: need, run: () => openLogs() },
       { label: 'Settings backup...', disabled: !admin, hint: need, run: () => openBackup() },
       { label: 'Updates...', disabled: !admin, hint: need, run: () => openUpdates() },
-      { label: 'Look and accent colour...', disabled: !admin, hint: need, run: () => openAccent() }
+      { label: 'Look and accent colour...', disabled: !admin, hint: need, run: () => openAccent() },
+      { label: 'Station logo...', disabled: !admin, hint: need, run: () => openLogo() }
     ] }, '-'] : []),
     { label: 'Restart phone system...', disabled: off || !canControl(), hint: canControl() ? '' : 'Host or Admin', run: () => openRestart() },
     off ? { label: 'Phones on...', disabled: !canControl(), run: () => switchMode(false) } : { label: 'Phones off...', disabled: !canControl(), run: () => switchMode(true) },
@@ -639,8 +643,48 @@ function accentVars(hex) {
   const css = v => Object.entries(v).map(([k, x]) => k + ':' + x).join(';');
   return `:root{${css(lightV)}}@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){${css(darkV)}}}:root[data-theme="dark"]{${css(darkV)}}`;
 }
+function logoURL(v) { return '/api/logo?v=' + v; }
+function applyLogo(v) {
+  if (S.logoShown === v) return;
+  S.logoShown = v;
+  const img = $('#stationLogo');
+  if (!v) { img.hidden = true; img.removeAttribute('src'); return; }
+  img.onerror = () => { img.hidden = true; };
+  img.onload = () => { img.hidden = false; };
+  img.src = logoURL(v);
+}
+function openLogo() {
+  const v = (S.snap && S.snap.logoVer) || 0;
+  modal('Station logo', `<p class="small" style="margin:0 0 10px">Shown at the top right of every screen and on the sign-in page.</p>
+    <div class="logo-prev" id="lg-prev">${v ? `<img src="${logoURL(v)}" alt="Current logo">` : '<span class="muted small">No logo yet</span>'}</div>
+    <div class="note info small" style="margin:10px 0"><b>Recommended:</b> a PNG with a transparent background, about <b>400 × 120 pixels</b> (wide, not tall). It's shown about 40 pixels tall. PNG, JPG or WebP, up to 1 MB.</div>
+    <input type="file" id="lg-file" accept="image/png,image/jpeg,image/webp"><div class="err-text" id="lg-err"></div>`,
+    `${v ? '<button class="btn danger" id="lg-del">Remove logo</button>' : ''}<button class="btn" data-close>Close</button><button class="btn primary" id="lg-go" disabled>Save</button>`);
+  let data = '';
+  $('#lg-file').onchange = e => {
+    const f = e.target.files[0]; $('#lg-err').textContent = ''; data = ''; $('#lg-go').disabled = true;
+    if (!f) return;
+    if (f.size > 1024 * 1024) { $('#lg-err').textContent = 'That picture is over 1 MB. Use a smaller one.'; return; }
+    const rd = new FileReader();
+    rd.onload = () => {
+      data = String(rd.result);
+      const im = new Image();
+      im.onload = () => {
+        $('#lg-prev').innerHTML = ''; $('#lg-prev').appendChild(im);
+        const ratio = im.naturalWidth / im.naturalHeight;
+        $('#lg-err').textContent = im.naturalHeight < 60 ? 'This picture is small (' + im.naturalWidth + ' × ' + im.naturalHeight + '), so it may look blurry.' : ratio > 6 ? 'This picture is very wide, so it will be shown small.' : '';
+        $('#lg-go').disabled = false;
+      };
+      im.onerror = () => { $('#lg-err').textContent = 'That file isn\'t a picture Screener can show.'; };
+      im.alt = 'New logo'; im.src = data;
+    };
+    rd.readAsDataURL(f);
+  };
+  $('#lg-go').onclick = async () => { try { await api('/api/admin/logo', { data }); closeModal(); toast('Logo saved'); } catch (e) { $('#lg-err').textContent = e.message; } };
+  if ($('#lg-del')) $('#lg-del').onclick = async () => { try { await api('/api/admin/logo', { data: '' }); closeModal(); toast('Logo removed'); } catch (e) { $('#lg-err').textContent = e.message; } };
+}
 function applyStyle(st) {
-  st = st === 'studio' ? 'studio' : '';
+  st = st === 'studio' || st === 'tiles' ? st : '';
   if (S.styleShown === st) return;
   S.styleShown = st;
   if (st) document.documentElement.dataset.style = st; else delete document.documentElement.dataset.style;
@@ -665,6 +709,7 @@ function openAccent() {
   modal('Look and accent colour', `<div class="style-pick" role="group" aria-label="Screen style">
       <button type="button" data-style="" aria-pressed="${style === ''}"><span class="sw classic"><i></i><i></i></span><b>Classic</b><span class="small muted">Light or dark (follows Windows), solid colour lines.</span></button>
       <button type="button" data-style="studio" aria-pressed="${style === 'studio'}"><span class="sw studio"><i></i><i></i></span><b>Studio</b><span class="small muted">Dark console look, lines with a coloured edge.</span></button>
+      <button type="button" data-style="tiles" aria-pressed="${style === 'tiles'}"><span class="sw tiles"><i></i><i></i><i></i></span><b>Tiles</b><span class="small muted">Tool rail on the left, big clock, lines as large tiles. Bold signage type.</span></button>
     </div>
     <p class="small muted" style="margin:0 0 10px">The look and accent colour change on every screen. Line colours (ringing, on air, hold) keep their meaning.</p>
     <div class="acc-wrap">

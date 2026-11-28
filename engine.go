@@ -99,6 +99,7 @@ type Snapshot struct {
 	Version      string         `json:"version"`
 	Accent       string         `json:"accent"`
 	Style        string         `json:"style"`
+	LogoVer      int64          `json:"logoVer"`
 	Recoveries   []string       `json:"recoveries"` // what Screener fixed by itself (newest last)
 }
 
@@ -299,7 +300,7 @@ func (e *Engine) alert(format string, a ...any) {
 
 func (e *Engine) snapshot() Snapshot {
 	s := e.settings.Get()
-	snap := Snapshot{Now: nowMs(), EngineState: e.state, EngineDetail: e.detail, PhonesOff: s.PhonesOff, Version: Version, Accent: s.Accent, Style: s.Style}
+	snap := Snapshot{Now: nowMs(), EngineState: e.state, EngineDetail: e.detail, PhonesOff: s.PhonesOff, Version: Version, Accent: s.Accent, Style: s.Style, LogoVer: s.LogoVer}
 	for _, l := range e.lines {
 		snap.Lines = append(snap.Lines, *l)
 		if l.State == StConnected && l.Device == DevDevice1 {

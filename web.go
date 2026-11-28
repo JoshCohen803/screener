@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -97,6 +98,8 @@ func NewWeb(a *App) *Web {
 	w.mux.HandleFunc("/api/admin/testrecordings", w.admin(w.hTestRecordings))
 	w.mux.HandleFunc("/api/admin/settings", w.admin(w.hSettings))
 	w.mux.HandleFunc("/api/admin/users", w.admin(w.hUsers))
+	w.mux.HandleFunc("/api/admin/logo", w.admin(w.hSetLogo))
+	w.mux.HandleFunc("/api/logo", w.hLogo)
 	w.mux.HandleFunc("/api/password", w.screen(w.hMyPassword))
 	w.mux.HandleFunc("/api/admin/restart", w.admin(w.hRestart))
 	w.mux.HandleFunc("/api/admin/audiocheck", w.admin(w.hAudioCheck))
@@ -344,6 +347,7 @@ func (w *Web) hSession(rw http.ResponseWriter, r *http.Request) {
 		"version":  Version,
 		"accent":   st.Accent,
 		"style":    st.Style,
+		"logoVer":  st.LogoVer,
 		"user":     "", "role": "", "admin": false, "host": false, "device1": false,
 	}
 	if a != nil {
@@ -823,7 +827,7 @@ func (w *Web) hSettings(rw http.ResponseWriter, r *http.Request) {
 			Style string `json:"style"`
 		}
 		if verr = json.Unmarshal(req.Data, &in); verr == nil {
-			if in.Style != "" && in.Style != "studio" {
+			if in.Style != "" && in.Style != "studio" && in.Style != "tiles" {
 				verr = errors.New("Unknown style.")
 			}
 			next.Style = in.Style
@@ -1115,6 +1119,71 @@ func (w *Web) hLocalStatus(rw http.ResponseWriter, r *http.Request) {
 		"engineState": s.EngineState, "engineDetail": s.EngineDetail, "phonesOff": s.PhonesOff,
 		"activeCalls": w.app.engine.ActiveCalls(), "version": Version,
 	})
+}
+
+func (w *Web) logoFile() string { return filepath.Join(w.app.paths.DataDir, "public", "logo") }
+
+// hLogo sends the station logo (shown on the login screen too, so no sign-in needed).
+func (w *Web) hLogo(rw http.ResponseWriter, r *http.Request) {
+	b, err := os.ReadFile(w.logoFile())
+	if err != nil {
+		http.NotFound(rw, r)
+		return
+	}
+	rw.Header().Set("Content-Type", http.DetectContentType(b))
+	rw.Header().Set("Cache-Control", "max-age=31536000, immutable") // the URL changes with each new logo
+	_, _ = rw.Write(b)
+}
+
+// hSetLogo saves a new station logo (PNG, JPEG or WebP, base64) or removes it.
+func (w *Web) hSetLogo(rw http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Data string `json:"data"` // base64; empty removes the logo
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 3<<20)).Decode(&req); err != nil || r.Method != http.MethodPost {
+		writeErr(rw, 400, "The picture is too big. Use one under 1 MB.")
+		return
+	}
+	if req.Data == "" {
+		_ = os.Remove(w.logoFile())
+		_ = w.app.settings.Update(func(s *Settings) { s.LogoVer = 0 })
+		w.app.log.User("%s removed the station logo", w.who(r))
+		w.app.engine.post(w.app.engine.publish)
+		writeJSON(rw, map[string]bool{"ok": true})
+		return
+	}
+	if i := strings.Index(req.Data, ","); strings.HasPrefix(req.Data, "data:") && i > 0 {
+		req.Data = req.Data[i+1:]
+	}
+	b, err := base64.StdEncoding.DecodeString(req.Data)
+	if err != nil || len(b) == 0 {
+		writeErr(rw, 400, "That file couldn't be read.")
+		return
+	}
+	if len(b) > 1<<20 {
+		writeErr(rw, 400, "The picture is too big. Use one under 1 MB.")
+		return
+	}
+	switch http.DetectContentType(b) {
+	case "image/png", "image/jpeg", "image/webp":
+	default:
+		writeErr(rw, 400, "Use a PNG, JPG or WebP picture.")
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(w.logoFile()), 0o755)
+	tmp := w.logoFile() + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		writeErr(rw, 500, "Couldn't save the logo: "+err.Error())
+		return
+	}
+	if err := os.Rename(tmp, w.logoFile()); err != nil {
+		writeErr(rw, 500, "Couldn't save the logo: "+err.Error())
+		return
+	}
+	_ = w.app.settings.Update(func(s *Settings) { s.LogoVer = time.Now().UnixMilli() })
+	w.app.log.User("%s set a new station logo (%d KB)", w.who(r), (len(b)+1023)/1024)
+	w.app.engine.post(w.app.engine.publish)
+	writeJSON(rw, map[string]bool{"ok": true})
 }
 
 func (w *Web) hAccountOpen(rw http.ResponseWriter, r *http.Request) {

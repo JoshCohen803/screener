@@ -186,6 +186,7 @@ func (a *App) RestoreBackup(b *BackupFile, password string, useDirectory, useHis
 		n := b.Settings
 		n.AdminHash, n.HostHash, n.ScreenerHash = s.AdminHash, "", ""
 		n.Users, n.ScreenerNoDevice1 = s.Users, s.ScreenerNoDevice1
+		n.LogoVer = s.LogoVer // the logo picture itself stays on each PC
 		n.ESLPassword, n.PhonesOff, n.WebPort = s.ESLPassword, s.PhonesOff, s.WebPort
 		n.Version = s.Version
 		n.Providers = make([]Provider, len(b.Settings.Providers))
