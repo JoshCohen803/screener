@@ -97,6 +97,9 @@ type Settings struct {
 	// when a call ends (on by default).
 	NoAutoSaveCallers bool `json:"noAutoSaveCallers"`
 
+	// Accent is the screen's accent colour (#rrggbb); empty means the standard blue.
+	Accent string `json:"accent"`
+
 	// PhonesOff = the phone engine is stopped on purpose (for example so other phone software
 	// can use the SIP ports). A fresh install starts this way.
 	PhonesOff bool `json:"phonesOff"`

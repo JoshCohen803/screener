@@ -249,6 +249,13 @@ call("/api/drop", {"n": n7}); wait(0.6)
 check("auto-save off: nothing saved", not any(d["name"] == "Nobody" for d in call("/api/directory")))
 call("/api/admin/settings", {"section": "general", "data": {"webPort": gs["webPort"], "logDays": gs["logDays"], "autoSaveCallers": True}})
 
+# accent colour
+check("accent: bad colour refused", "error" in call("/api/admin/settings", {"section": "accent", "data": {"accent": "red; x"}}))
+check("accent: save a colour", call("/api/admin/settings", {"section": "accent", "data": {"accent": "#1AD057"}}).get("ok"))
+wait(0.3)
+check("accent: every screen gets it", call("/api/state").get("accent") == "#1ad057" and call("/api/session").get("accent") == "#1ad057")
+call("/api/admin/settings", {"section": "accent", "data": {"accent": ""}})
+
 # chat and logins
 check("chat send", call("/api/chat", {"text": "Line 2 is Mike, about the game"}).get("ok"))
 msgs = call("/api/chat")

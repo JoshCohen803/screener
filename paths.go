@@ -6,7 +6,7 @@ import (
 	"runtime"
 )
 
-var Version = "0.2.4"
+var Version = "0.2.5"
 
 type Paths struct {
 	InstallDir     string
