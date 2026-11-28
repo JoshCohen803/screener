@@ -222,11 +222,16 @@ PR.lines = () => {
     const mid = l.state === 'idle'
       ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
       : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span>`;
-    return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}">
-      <span class="n">${l.n}</span><span class="mid">${mid}</span>
+    const icons = lineIcons() ? `<span class="ldev">${(l.state === 'ringing' || l.state === 'held' || l.state === 'connected') ? [['handset', icoHs, 'Handset'], ['device1', icoBoard, 'Device 1']].map(([d, ico, nm]) => `<span class="ldv ${l.state === 'connected' && l.device === d ? 'on' : ''}" role="button" tabindex="0" data-mv="${l.n}:${d}" title="${l.state === 'connected' && l.device === d ? 'Hold' : 'Put on ' + nm}" aria-label="Line ${l.n}: ${nm}">${ico}</span>`).join('') : ''}</span>` : '';
+    return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''} ${lineIcons() ? 'withdev' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}">
+      <span class="n">${l.n}</span><span class="mid">${mid}</span>${icons}
       <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(l.number)}</span></span>
     </button>`;
   }).join('')}</div>`;
+  p.querySelectorAll('[data-mv]').forEach(x => {
+    const go = e => { e.stopPropagation(); e.preventDefault(); if (S.dropArmed) return; const [n, d] = x.dataset.mv.split(':'); S.sel = +n; act('/api/line/click', { n: +n, device: d, move: true }); };
+    x.onclick = go; x.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') go(e); };
+  });
   p.querySelectorAll('[data-line]').forEach(b => {
     b.onclick = () => clickLine(+b.dataset.line);
     b.oncontextmenu = e => { e.preventDefault(); lineMenu(+b.dataset.line, e); };
@@ -272,7 +277,7 @@ PR.details = () => {
   ${l.state !== 'idle' && (l.flag || l.note || l.calls) ? `<div class="cd-flag">${flagTag(l.flag)} ${l.calls ? `<b>${ordinal(l.calls + 1)} call</b> from this number.` : ''} ${esc(l.note || '')}</div>` : ''}
   <div class="details">
     <div class="field span2"><label for="d-name">Name</label><input type="text" id="d-name" maxlength="80" value="${esc(l.name)}" ${ro}></div>
-    <div class="btns"><button class="btn" id="d-dial">Dial</button>${l.number && l.state !== 'idle' ? '<button class="btn" id="d-dir">Directory</button>' : ''}${l.notSetUp ? '' : `<button class="btn" id="d-open">${l.closed ? 'Open line' : 'Close line'}</button>`}</div>
+    <div class="btns"><button class="btn" id="d-dial">Dial</button>${l.number && l.state !== 'idle' ? '<button class="btn" id="d-save">Save caller</button><button class="btn" id="d-dir">Directory</button>' : ''}${l.notSetUp ? '' : `<button class="btn" id="d-open">${l.closed ? 'Open line' : 'Close line'}</button>`}</div>
     <div class="field"><label for="d-loc">Location</label><input type="text" id="d-loc" maxlength="80" value="${esc(l.location)}" ${ro}></div>
     <div class="field"><label for="d-num">Number</label><input type="text" id="d-num" class="mono" value="${esc(l.number)}" readonly></div>
     <div class="field span2"><label for="d-point">Point</label><textarea id="d-point" rows="2" maxlength="400" ${ro}>${esc(l.point)}</textarea></div>
@@ -284,6 +289,11 @@ PR.details = () => {
   }, 400); };
   ['d-name', 'd-point', 'd-loc'].forEach(id => $('#' + id).addEventListener('input', e => { e.target.dataset.dirty = '1'; send(); }));
   if ($('#d-dir')) $('#d-dir').onclick = () => openDirEntry(dirFor(l));
+  if ($('#d-save')) $('#d-save').onclick = async () => {
+    const old = S.dirMap && S.dirMap[numKey(l.number)];
+    const entry = { number: l.number, name: $('#d-name').value, location: $('#d-loc').value, flag: old ? old.flag : (l.flag || ''), blocked: old ? old.blocked : false, note: $('#d-point').value || (old ? old.note : '') };
+    try { await api('/api/directory', { action: 'save', entry, oldNumber: old ? old.number : '' }); await loadDir(); toast('Saved: ' + (entry.name || l.number) + ' will show up next time this number calls'); renderPanels(); } catch (e) { toast(e.message, true); }
+  };
   $('#d-dial').onclick = () => openMakeCall(l.state === 'idle' ? '' : l.number, l.state === 'idle' ? l.n : 0);
   if ($('#d-open')) $('#d-open').onclick = () => setLineOpen(l.n, l.closed);
 };
@@ -394,6 +404,7 @@ function flagTag(f) { return f ? `<span class="ftag f-${f.replace(/\s+/g, '')}">
 function ordinal(n) { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 function dirFor(l) { return S.dirMap && S.dirMap[numKey(l.number)] || { number: l.number, name: l.name === 'TEST CALL' ? '' : (l.name || ''), location: l.location || '', flag: l.flag || '', blocked: false, note: l.note || '' }; }
 function numKey(n) { let k = String(n || '').replace(/\D/g, ''); if (k.length === 11 && k[0] === '1') k = k.slice(1); return k; }
+function lineIcons() { return store.get('ps-line-icons', true) !== false; }
 function nextBump() { return !!store.get('ps-next-bump', false); }
 async function loadDir() { try { const d = await api('/api/directory'); S.dir = d; S.dirMap = Object.fromEntries(d.map(x => [numKey(x.number), x])); } catch (e) {} }
 function openDirEntry(en) {
@@ -497,6 +508,7 @@ $('#tb-tools').onclick = () => {
       { label: 'Test calls...', disabled: !admin, hint: need, run: () => openTestCalls() },
       { label: 'Logins...', disabled: !admin, hint: need, run: () => openLogins() },
       { label: 'Config/log files...', disabled: !admin, hint: need, run: () => openLogs() },
+      { label: 'Settings backup...', disabled: !admin, hint: need, run: () => openBackup() },
       { label: 'Updates...', disabled: !admin, hint: need, run: () => openUpdates() }
     ] },
     admin ? { label: 'Disable Admin', run: () => $('#lockAdmin').click() } : { label: 'Enable Admin', run: () => openEnableAdmin() },
@@ -505,6 +517,7 @@ $('#tb-tools').onclick = () => {
     off ? { label: 'Phones on...', disabled: !canControl(), run: () => switchMode(false) } : { label: 'Phones off...', disabled: !canControl(), run: () => switchMode(true) },
     '-',
     { label: S.layout.locked ? 'Unlock docking' : 'Lock docking', run: () => { S.layout.locked = !S.layout.locked; saveLayout(); renderDock(); } },
+    { label: (lineIcons() ? '✓ ' : '') + 'Device buttons on each line', run: () => { store.set('ps-line-icons', !lineIcons()); renderPanels(); } },
     { label: (nextBump() ? '✓ ' : '') + 'Next puts Device 1 callers on hold', run: () => { store.set('ps-next-bump', !nextBump()); toast(nextBump() ? 'Next will put callers already on Device 1 on hold' : 'Next will add the caller to Device 1 with the others'); } },
     { label: 'Reset layout', run: () => { S.layout = JSON.parse(JSON.stringify(DEFAULT_LAYOUT)); saveLayout(); renderDock(); } },
     ...(S.session && S.session.role ? [{ label: 'Sign out (' + myName() + ')', run: async () => { await api('/api/logout', {}).catch(() => {}); location.reload(); } }] : []),
@@ -552,7 +565,8 @@ function openStatus() {
     <div class="kv"><span>Phone system</span><span>${esc(s.phonesOff ? 'Phones off' : s.engineState)}${s.engineDetail ? ' · ' + esc(s.engineDetail) : ''}</span>
     ${(s.providers || []).map(p => `<span>${esc(p.name)}</span><span>${pill(p.status, p.ok)}</span>`).join('')}
     ${(s.devices || []).map(d => `<span>${esc(d.name)}</span><span>${pill(d.status, d.ok)}</span>`).join('')}
-    <span>Version</span><span>${esc(s.version)}</span></div>`,
+    <span>Version</span><span>${esc(s.version)}</span></div>
+    ${(s.recoveries || []).length ? `<div class="section-t">Fixed automatically</div><div class="small">${s.recoveries.slice().reverse().map(esc).join('<br>')}</div>` : ''}`,
     '<button class="btn" data-close>Close</button><button class="btn primary" id="st-restart">Restart phone system...</button>');
   $('#st-restart').onclick = () => openRestart();
 }
@@ -899,6 +913,56 @@ async function openUpdates() {
   };
 }
 function cmpV(a, b) { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i] ? 1 : -1; return 0; }
+
+function openBackup() {
+  modal('Settings backup', `<div class="section-t">Save a backup</div>
+    <p class="small muted" style="margin:0 0 8px">One file with all settings, SIP accounts and the directory. Keep it off this PC (USB stick or shared drive).</p>
+    <div class="form">
+      <label for="bk-pw">Backup password</label><input type="password" id="bk-pw" autocomplete="new-password" placeholder="(optional) needed to include SIP logins">
+      <span></span><label class="chk"><input type="checkbox" id="bk-hist"> Include call history</label>
+      <span></span><div><button class="btn primary" id="bk-go">Download backup</button></div>
+    </div>
+    <div class="section-t" style="margin-top:16px">Restore from a backup</div>
+    <p class="small muted" style="margin:0 0 8px">This PC's Admin, Host and Screener passwords stay as they are. The phone system restarts.</p>
+    <div class="form"><label for="rs-file">Backup file</label><input type="file" id="rs-file" accept=".json,application/json"></div>
+    <div id="rs-sum"></div><div class="err-text" id="bk-err"></div>`, null, true);
+  $('#bk-go').onclick = async () => {
+    $('#bk-err').textContent = '';
+    try {
+      const res = await fetch('/api/admin/backup', { method: 'POST', headers: { 'X-PS': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#bk-pw').value, history: $('#bk-hist').checked }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Backup failed');
+      const blob = await res.blob(); const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = 'screener-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast($('#bk-pw').value ? 'Backup saved (with SIP logins)' : 'Backup saved (without SIP logins)');
+    } catch (e) { $('#bk-err').textContent = e.message; }
+  };
+  let data = '';
+  $('#rs-file').onchange = async () => {
+    $('#bk-err').textContent = ''; $('#rs-sum').innerHTML = '';
+    const f = $('#rs-file').files[0]; if (!f) return;
+    data = await f.text();
+    try {
+      const sm = await api('/api/admin/restore', { action: 'preview', data });
+      $('#rs-sum').innerHTML = `<div class="kv" style="margin-top:10px"><span>Made</span><span>${esc(sm.created)} · ${esc(sm.app)}</span>
+        <span>SIP accounts</span><span>${esc(sm.accounts.join(', ') || '(none)')}</span>
+        <span>SIP logins</span><span>${sm.hasLogins ? 'Included (needs the backup password)' : 'Not included: accounts with the same name keep this PC\'s logins'}</span></div>
+        <div class="form" style="margin-top:8px">
+        ${sm.hasLogins ? '<label for="rs-pw">Backup password</label><input type="password" id="rs-pw" autocomplete="off" placeholder="(blank = keep this PC\'s logins)">' : ''}
+        <span></span><label class="chk"><input type="checkbox" id="rs-dir" ${sm.directory ? 'checked' : 'disabled'}> Replace the directory (${sm.directory} entries)</label>
+        <span></span><label class="chk"><input type="checkbox" id="rs-hist" ${sm.history ? '' : 'disabled'}> Replace the call history (${sm.history} calls)</label>
+        <span></span><div><button class="btn danger" id="rs-go">Restore</button></div></div>`;
+      $('#rs-go').onclick = async () => {
+        const calls = (S.snap && S.snap.lines || []).filter(l => l.state !== 'idle').length;
+        if (!confirm('Restore these settings?' + (calls ? '\n\n' + calls + ' call(s) on the lines will be CUT OFF.' : '') + '\n\nThe phone system restarts.')) return;
+        try {
+          await api('/api/admin/restore', { action: 'apply', data, password: ($('#rs-pw') || {}).value || '', directory: $('#rs-dir').checked, history: $('#rs-hist').checked, cutCalls: true });
+          closeModal(); toast('Settings restored. The phone system is restarting.'); loadDir();
+        } catch (e) { $('#bk-err').textContent = e.message; }
+      };
+    } catch (e) { $('#bk-err').textContent = e.message; }
+  };
+}
 
 /* ---------------- clock ---------------- */
 function tick() {

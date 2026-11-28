@@ -97,6 +97,7 @@ type Snapshot struct {
 	AudioLocked  bool           `json:"audioLocked"`
 	Alerts       []Alert        `json:"alerts"`
 	Version      string         `json:"version"`
+	Recoveries   []string       `json:"recoveries"` // what Screener fixed by itself (newest last)
 }
 
 // Engine owns the phone engine process and all call state. All state changes run on one goroutine (the "actor").
@@ -129,6 +130,9 @@ type Engine struct {
 	testSeq     int
 	lineTesting bool
 	callers     *CallerStore
+	recoveries  []string
+	gwDown      map[string]time.Time // provider -> when it stopped being registered
+	gwKick      map[string]time.Time // provider -> when Screener last asked it to sign in again
 	providerIPs map[string]map[string]bool
 
 	// supervisor
@@ -154,6 +158,8 @@ func NewEngine(p Paths, st *SettingsStore, lg *Logger) *Engine {
 		subs:        map[chan Snapshot]struct{}{},
 		state:       "starting",
 		providerIPs: map[string]map[string]bool{},
+		gwDown:      map[string]time.Time{},
+		gwKick:      map[string]time.Time{},
 	}
 	e.callers = NewCallerStore(p.DataDir)
 	if e.callers.loadErr != "" {
@@ -270,6 +276,17 @@ func (e *Engine) publish() {
 	e.subMu.Unlock()
 }
 
+// recovered notes something Screener fixed by itself. It shows quietly on the screen (no sound).
+func (e *Engine) recovered(format string, a ...any) {
+	msg := time.Now().Format("3:04 PM") + ": " + fmt.Sprintf(format, a...)
+	e.log.System("AUTO-RECOVERY %s", msg)
+	e.recoveries = append(e.recoveries, msg)
+	if len(e.recoveries) > 8 {
+		e.recoveries = e.recoveries[len(e.recoveries)-8:]
+	}
+	e.alert("%s", msg)
+}
+
 func (e *Engine) alert(format string, a ...any) {
 	e.alertSeq++
 	e.alerts = append(e.alerts, Alert{ID: e.alertSeq, Text: fmt.Sprintf(format, a...)})
@@ -364,6 +381,7 @@ func (e *Engine) snapshot() Snapshot {
 		snap.SIPSummary = fmt.Sprintf("SIP: %d of %d registered", okCount, total)
 	}
 	snap.Alerts = append([]Alert{}, e.alerts...)
+	snap.Recoveries = append([]string{}, e.recoveries...)
 	return snap
 }
 
@@ -466,7 +484,11 @@ func (e *Engine) needRunning() error {
 
 // ---------- user actions (called from the web server) ----------
 
-func (e *Engine) ClickLine(n int, dev, who string) error {
+func (e *Engine) ClickLine(n int, dev, who string) error { return e.clickLine(n, dev, false, who) }
+
+// clickLine: with move (the device icons on a line), a caller already on another device moves to
+// dev instead of going to hold; clicking the device they're on still puts them on hold.
+func (e *Engine) clickLine(n int, dev string, move bool, who string) error {
 	return e.do(func() error {
 		if err := e.needRunning(); err != nil {
 			return err
@@ -479,6 +501,9 @@ func (e *Engine) ClickLine(n int, dev, who string) error {
 		case StRinging, StHeld:
 			return e.connect(l, dev, who)
 		case StConnected:
+			if move && l.Device != dev {
+				return e.connect(l, dev, who)
+			}
 			return e.hold(l, who)
 		case StDialing:
 			return errors.New("Still dialing. Use Drop call to cancel.")
@@ -1232,6 +1257,7 @@ func (e *Engine) poll() {
 				st = "DOWN"
 			}
 			e.setProviderState(p.ID, st, "")
+			e.kickGateway(p, st)
 		}
 	}
 	if s.Handset.Enabled {
@@ -1403,6 +1429,8 @@ func (e *Engine) supervise() {
 		started := time.Now()
 		e.attach(esl)
 		e.log.System("Phone system running")
+		healthStop := make(chan struct{})
+		go e.watchHealth(esl, healthStop)
 
 		var why string
 		select {
@@ -1416,16 +1444,27 @@ func (e *Engine) supervise() {
 		case w := <-e.wake:
 			why = w
 		}
+		close(healthStop)
+		if why == "restart:"+hungReason {
+			esl.Close() // unblock anything still waiting on the hung engine
+		}
 		e.detach(why)
 		if exited != nil {
-			e.shutdownEngine(esl, cmd, exited)
+			if why == "restart:"+hungReason {
+				killProcess(cmd) // it isn't answering, so don't wait for a clean shutdown
+				<-exited
+			} else {
+				e.shutdownEngine(esl, cmd, exited)
+			}
 		}
 		esl.Close()
 		e.log.System("Phone system stopped: %s (ran %s)", strings.TrimPrefix(why, "restart:"), time.Since(started).Round(time.Second))
 		if why == "stop" {
 			return
 		}
-		if strings.HasPrefix(why, "engine exited") || strings.HasPrefix(why, "lost") {
+		if strings.HasPrefix(why, "engine exited") || strings.HasPrefix(why, "lost") || why == "restart:"+hungReason {
+			reason := strings.TrimPrefix(why, "restart:")
+			e.post(func() { e.recovered("The phone system restarted itself (%s).", reason) })
 			e.setEngineState("error", "The phone system stopped unexpectedly. Restarting...")
 			if !e.waitWake(backoff) {
 				return
@@ -1490,6 +1529,7 @@ func (e *Engine) attach(esl *ESL) {
 		e.esl = esl
 		e.state, e.detail = "running", ""
 		e.provStatus = map[string]string{}
+		e.gwDown, e.gwKick = map[string]time.Time{}, map[string]time.Time{}
 		e.hsStatus = "Not registered"
 		e.dev1UUID, e.dev1Up, e.dev1Err = "", false, ""
 		e.mohUUID, e.mohUp, e.mohErr = "", false, ""
@@ -1835,3 +1875,58 @@ func (e *Engine) RefreshFlags() {
 		e.publish()
 	})
 }
+
+const hungReason = "the phone engine stopped responding"
+
+// watchHealth asks the phone engine for its status every 20 seconds. If it doesn't answer three
+// times in a row, the engine is restarted (calls are already lost if it has hung).
+func (e *Engine) watchHealth(esl *ESL, stop chan struct{}) {
+	fails := 0
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-esl.Done():
+			return
+		case <-t.C:
+		}
+		if _, err := esl.API("status"); err != nil {
+			fails++
+			e.log.Error("Phone engine health check failed (%d of 3): %v", fails, err)
+			if fails >= 3 {
+				e.signal("restart:" + hungReason)
+				return
+			}
+		} else {
+			fails = 0
+		}
+	}
+}
+
+// kickGateway asks a SIP account to sign in again if it has been signed out for 3 minutes.
+// This doesn't touch calls. It repeats at most every 5 minutes.
+func (e *Engine) kickGateway(p Provider, st string) {
+	ok := strings.EqualFold(st, "REGED") || strings.EqualFold(st, "NOREG")
+	if ok {
+		if !e.gwDown[p.ID].IsZero() && !e.gwKick[p.ID].IsZero() {
+			e.recovered("%s signed in again.", p.Name)
+		}
+		delete(e.gwDown, p.ID)
+		delete(e.gwKick, p.ID)
+		return
+	}
+	if e.gwDown[p.ID].IsZero() {
+		e.gwDown[p.ID] = time.Now()
+		return
+	}
+	if time.Since(e.gwDown[p.ID]) < 3*time.Minute || time.Since(e.gwKick[p.ID]) < 5*time.Minute {
+		return
+	}
+	e.gwKick[p.ID] = time.Now()
+	e.log.SIP("%s has been signed out since %s; asking it to sign in again", p.Name, e.gwDown[p.ID].Format("15:04:05"))
+	_, _ = e.api("sofia profile external register " + p.ID)
+}
+
+func (e *Engine) MoveLine(n int, dev, who string) error { return e.clickLine(n, dev, true, who) }

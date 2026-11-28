@@ -79,6 +79,8 @@ func NewWeb(a *App) *Web {
 	w.mux.HandleFunc("/api/directory", w.screen(w.hDirectory))
 	w.mux.HandleFunc("/api/admin/testcalls", w.admin(w.hTestCalls))
 	w.mux.HandleFunc("/api/admin/updates", w.admin(w.hUpdates))
+	w.mux.HandleFunc("/api/admin/backup", w.admin(w.hBackup))
+	w.mux.HandleFunc("/api/admin/restore", w.admin(w.hRestore))
 	w.mux.HandleFunc("/api/admin/linetest", w.admin(w.hLineTest))
 	w.mux.HandleFunc("/api/admin/testrecordings", w.admin(w.hTestRecordings))
 	w.mux.HandleFunc("/api/admin/settings", w.admin(w.hSettings))
@@ -462,9 +464,14 @@ func (w *Web) hClick(rw http.ResponseWriter, r *http.Request) {
 	var req struct {
 		N      int    `json:"n"`
 		Device string `json:"device"`
+		Move   bool   `json:"move"`
 	}
 	if err := readJSON(r, &req); err != nil || !validDev(req.Device) {
 		writeErr(rw, 400, "bad request")
+		return
+	}
+	if req.Move {
+		w.result(rw, w.app.engine.MoveLine(req.N, req.Device, w.who(r)))
 		return
 	}
 	w.result(rw, w.app.engine.ClickLine(req.N, req.Device, w.who(r)))
@@ -1119,6 +1126,67 @@ func (w *Web) hTestCalls(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(rw, map[string]any{"ok": true, "started": n})
+}
+
+// hBackup makes a backup file {password, history} and sends it as a download.
+func (w *Web) hBackup(rw http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+		History  bool   `json:"history"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(rw, 400, "bad request")
+		return
+	}
+	b, err := w.app.MakeBackup(req.Password, req.History)
+	if err != nil {
+		writeErr(rw, 400, err.Error())
+		return
+	}
+	w.app.log.User("%s downloaded a settings backup", w.who(r))
+	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="screener-backup-%s.json"`, time.Now().Format("2006-01-02")))
+	rw.Header().Set("Cache-Control", "no-store")
+	_, _ = rw.Write(b)
+}
+
+// hRestore: {action: preview|apply, data, password, directory, history, cutCalls}.
+func (w *Web) hRestore(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(rw, 405, "POST only")
+		return
+	}
+	var req struct {
+		Action    string `json:"action"`
+		Data      string `json:"data"`
+		Password  string `json:"password"`
+		Directory bool   `json:"directory"`
+		History   bool   `json:"history"`
+		CutCalls  bool   `json:"cutCalls"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&req); err != nil {
+		writeErr(rw, 400, "The file is too big or damaged.")
+		return
+	}
+	b, err := parseBackup([]byte(req.Data))
+	if err != nil {
+		writeErr(rw, 400, err.Error())
+		return
+	}
+	if req.Action == "preview" {
+		writeJSON(rw, BackupSummary(b))
+		return
+	}
+	if n := w.app.engine.ActiveCalls(); n > 0 && !req.CutCalls {
+		writeErr(rw, 409, fmt.Sprintf("%d call(s) are on the lines. Restoring restarts the phone system and cuts them off.", n))
+		return
+	}
+	if err := w.app.RestoreBackup(b, req.Password, req.Directory, req.History); err != nil {
+		writeErr(rw, 400, err.Error())
+		return
+	}
+	w.app.log.User("%s restored settings from a backup", w.who(r))
+	writeJSON(rw, map[string]bool{"ok": true})
 }
 
 // hUpdates: GET status; POST {action: check | install | restore, version, cutCalls}.

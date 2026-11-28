@@ -116,6 +116,13 @@ fake("/hangup?uuid=" + u1); wait()
 L, _ = lines()
 check("caller hang-up frees line 1", L[1]["state"] == "idle")
 
+call("/api/line/click", {"n": 5, "device": "device1", "move": True}); wait()
+L, _ = lines()
+check("device icon on a held line moves it straight to Device 1", L[5]["device"] == "device1")
+call("/api/line/click", {"n": 5, "device": "handset", "move": True}); wait()
+L, _ = lines()
+check("device icon moves a live caller from Device 1 to Handset", L[5]["device"] == "handset" and L[5]["state"] == "connected")
+call("/api/line/click", {"n": 5, "device": "handset"}); wait()
 call("/api/line/click", {"n": 5, "device": "device1"}); wait()
 L, s = lines()
 d1 = [d for d in s["devices"] if d["id"] == "device1"][0]
@@ -253,6 +260,26 @@ check("phones off stops the engine", s["engineState"] == "stopped" and s["phones
 call("/api/admin/phones-off", {"on": False}); wait(2.5)
 _, s = lines()
 check("phones on starts it again", s["engineState"] == "running")
+
+# settings backup
+def raw(path, body):
+    req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(), headers={"X-PS": "1", "Content-Type": "application/json"})
+    with op.open(req) as r: return r.read().decode()
+bk = raw("/api/admin/backup", {"password": "backup123", "history": True})
+check("backup file has no readable passwords", "pw2secret" not in bk and "8035550199" not in bk and '"format": "screener-backup"' in bk)
+bk_nopw = raw("/api/admin/backup", {"password": "", "history": False})
+check("backup without password has no logins", '"logins"' not in bk_nopw)
+sm = call("/api/admin/restore", {"action": "preview", "data": bk})
+check("backup preview", sm.get("hasLogins") and len(sm.get("accounts", [])) == 2 and sm.get("directory", 0) >= 2)
+before = call("/api/admin/settings")["providers"]
+call("/api/admin/settings", {"section": "sip-remove", "data": {"id": HOTLINE}})
+call("/api/directory", {"action": "delete", "entry": {"number": "8035551212"}})
+check("restore: wrong backup password refused", "error" in call("/api/admin/restore", {"action": "apply", "data": bk, "password": "nope", "directory": True}))
+check("restore with password", call("/api/admin/restore", {"action": "apply", "data": bk, "password": "backup123", "directory": True, "cutCalls": True}).get("ok"))
+after = call("/api/admin/settings")["providers"]
+check("restore: accounts and logins back", [p["name"] for p in after] == [p["name"] for p in before] and after[1].get("username") == "8035550199")
+check("restore: directory back", any("".join(c for c in d["number"] if c.isdigit()).endswith("5551212") for d in call("/api/directory")))
+wait(3)
 
 print("\n%d failure(s)" % fails)
 sys.exit(1 if fails else 0)
