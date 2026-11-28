@@ -1,0 +1,85 @@
+# Changelog
+
+What's different in each version of Screener, newest first.
+Installers and update packages are on the [Releases](../../releases) page.
+
+## 0.2.3 (2026-11-28)
+
+**New**
+- **Save caller.** In Call Details, type the caller's name, location and a note, then click
+  *Save caller*. Next time that number calls, the line shows their name and place right away,
+  plus how many times they've called ("3rd call").
+- **Device buttons on each line.** Click the headset or board icon on a line to send that caller
+  straight to the Handset or Device 1. Clicking the device they're already on puts them on hold.
+  Turn the buttons off in Tools if you don't want them.
+- **Silent auto-restart.** If the phone engine stops answering, Screener restarts it within about
+  a minute. If a SIP account stays signed out for 3 minutes, Screener asks it to sign in again
+  (calls aren't touched). No sounds: a note appears on screen and in the status window
+  (click the SIP chip).
+- **Settings backup** (Admin > Settings backup). Download one file with all settings, SIP accounts
+  and the directory (and the call history if you tick it). Add a backup password to include the
+  SIP logins. Restoring keeps this PC's Admin, Host and Screener passwords.
+- **Go back button** at the top of Admin > Updates: one click back to the version you had before
+  the last update, with no download.
+
+## 0.2.2 (2026-11-27)
+
+**New**
+- **In-app updates** (Admin > Updates). *Check for updates* lists the versions on GitHub with their
+  notes. Install a newer one, or go back to an older one. Settings, SIP accounts, call history,
+  directory and logs are kept.
+- Screener only contacts GitHub when you click *Check* or *Install*, never in the background.
+- Before switching, each update is checked (download checksum, every file, and a test start of the
+  new version). If the new version doesn't start, Screener puts the old one back by itself.
+
+**Note:** install 0.2.2 with its installer (0.2.1 has no updater). After that, use Admin > Updates.
+
+## 0.2.1 (2026-11-26)
+
+**New**
+- **Line test** (Admin > Line test): rings a test call and checks, in about 20 seconds, that a
+  caller hears program on hold, hears the mix-minus on Device 1, and doesn't hear themselves.
+- **Power button** (top right): Reconnect (calls stay up), Restart phone system, Phones off.
+  Host or Admin can use it.
+- **Several callers on Device 1 at once**, with no warning. Drop call on Device 1 drops all of them.
+- **Next order:** right-click a waiting line > *Add to Next*. Lines show NEXT 1, NEXT 2. The *Next*
+  button sends NEXT 1 to Device 1. A Tools option decides whether the caller already on Device 1
+  stays on or goes to hold.
+- **Caller flags and block list:** Regular, Prize winner, Alert, Banned, plus *Block* (blocked
+  numbers get a busy signal). A returning caller's line shows the flag, name, place and call count.
+- **Call Log tab** (filter, Call back) and **Directory tab** (Dial, Edit). Both are plain text files
+  in `C:\ProgramData\Screener` (`call-history.txt`, `directory.txt`) that open in Notepad or Excel.
+
+**Changed**
+- Call Details shows Name and Location first.
+
+## 0.2.0 (2026-11-26)
+
+**Changed**
+- Renamed to **Screener**, with no station names, logos or settings built in, and no instruction
+  text. *Phones on / Phones off* replaces the old switch.
+- SIP accounts start empty: add each account by name and number of lines, then enter its login.
+- **SIP logins are encrypted** in the settings file (Windows DPAPI) and removed from the phone
+  engine's files once it has started. The log download contains only `.log` files.
+- Audio settings use drop-down lists of the sound channels.
+- The installer removes the earlier test build ("Point Screener") completely, including its
+  settings, because those held passwords in plain text.
+
+**New**
+- Open or close a line (right-click it).
+- Host, Screener and Admin logins (Admin > Logins).
+- Chat panel, dockable like the other panels.
+- **Test calls** (Admin > Test calls): ring fake callers on any account to practise or stress test.
+  Each one records what it hears, so you can play back the hold audio, Device 1 and the handset.
+
+## 0.1.1 (2026-11-25)
+
+**Fixed**
+- The phone engine didn't start on some PCs (error 0xc0000139): the wrong (ARM64) Microsoft
+  runtime files were bundled. The build now checks that every engine file is 64-bit and complete.
+- The log download no longer includes the engine settings file.
+
+## 0.1.0 (2026-11-25)
+
+First test build ("Point Screener"): lines, Handset and Device 1, hold with program audio,
+make call, drop call, call details, call logging, and switching between it and Phonebox.
