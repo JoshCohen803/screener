@@ -328,6 +328,7 @@ check("phones on starts it again", s["engineState"] == "running")
 # look and station logo
 import base64
 check("style tiles accepted", call("/api/admin/settings", {"section": "style", "data": {"style": "tiles"}}).get("ok"))
+check("style desk accepted", call("/api/admin/settings", {"section": "style", "data": {"style": "desk"}}).get("ok"))
 check("unknown style refused", "error" in call("/api/admin/settings", {"section": "style", "data": {"style": "neon"}}))
 check("logo: not an image refused", "error" in call("/api/admin/logo", {"data": base64.b64encode(b"hello world, not a picture").decode()}))
 png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")

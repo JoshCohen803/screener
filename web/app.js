@@ -7,10 +7,11 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 };
 
-{ const st0 = store.get('ps-style', ''); if (st0 === 'studio' || st0 === 'tiles') document.documentElement.dataset.style = st0; }
+{ const st0 = store.get('ps-style', ''); if (st0 === 'studio' || st0 === 'tiles' || st0 === 'desk') document.documentElement.dataset.style = st0; }
 
 /* ---------------- state ---------------- */
 const PANELS = { lines: 'Lines', devices: 'Devices', details: 'Call Details', chat: 'Chat', log: 'Call Log', directory: 'Saved Callers', clock: 'Clock' };
+const DESK_LAYOUT = { zones: { L1: { tabs: ['lines'], active: 'lines' }, L2: { tabs: ['devices'], active: 'devices' }, R1: { tabs: ['details', 'log', 'directory'], active: 'details' }, R2: { tabs: ['chat', 'clock'], active: 'chat' } }, colL: 72, rowL: 76, rowR: 54, locked: false };
 const DEFAULT_LAYOUT = { zones: { L1: { tabs: ['lines'], active: 'lines' }, L2: { tabs: ['devices'], active: 'devices' }, R1: { tabs: ['details'], active: 'details' }, R2: { tabs: ['chat', 'log', 'directory', 'clock'], active: 'chat' } }, colL: 42, rowL: 64, rowR: 62, locked: false };
 const S = {
   snap: null, offset: 0, session: null,
@@ -254,10 +255,10 @@ PR.lines = () => {
   const p = $('#p-lines'); if (!p || !S.snap) return;
   const lines = S.snap.lines || [];
   if (!lines.length) { p.innerHTML = '<div class="zempty">No lines</div>'; return; }
-  p.innerHTML = `<div class="lines">${lines.map(l => {
+  p.innerHTML = `<div class="lines" style="--rows:${Math.ceil(lines.length / 2)}">${lines.map(l => {
     const mid = l.state === 'idle'
       ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
-      : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span>`;
+      : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span><span class="loc">${esc(l.location || '')}</span><span class="cmt">${esc(l.point || '')}</span>`;
     const icons = lineIcons() ? `<span class="ldev">${[['handset', icoHs, 'Handset'], ['device1', icoBoard, 'Device 1']].filter(([d]) => d !== 'device1' || !S.session || S.session.device1 !== false).map(([d, ico, nm]) => (l.state === 'ringing' || l.state === 'held' || l.state === 'connected') ? `<span class="ldv ${l.state === 'connected' && l.device === d ? 'on' : ''}" role="button" tabindex="0" data-mv="${l.n}:${d}" title="${l.state === 'connected' && l.device === d ? 'Hold' : 'Put on ' + nm}" aria-label="Line ${l.n}: ${nm}">${ico}</span>` : `<span class="ldv off" aria-hidden="true" title="${nm} (when this line has a call)">${ico}</span>`).join('')}</span>` : '';
     return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''} ${lineIcons() ? 'withdev' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}">
       <span class="n">${l.n}</span><span class="mid">${mid}</span>${icons}
@@ -273,6 +274,8 @@ PR.lines = () => {
     b.oncontextmenu = e => { e.preventDefault(); lineMenu(+b.dataset.line, e); };
   });
 };
+const icoHold = '<svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+const icoX = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const icoHs = '<svg viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg>';
 const icoBoard = '<svg viewBox="0 0 24 24"><path d="M6 3v18M12 3v18M18 3v18"/><rect x="4" y="13" width="4" height="3" rx=".5"/><rect x="10" y="6" width="4" height="3" rx=".5"/><rect x="16" y="10" width="4" height="3" rx=".5"/></svg>';
 PR.devices = () => {
@@ -282,12 +285,19 @@ PR.devices = () => {
     const on = ons[0];
     const busy = on ? (d.id === 'device1' ? 'busy-live' : 'busy-hs') : '';
     const sub = on ? ons.map(o => 'Line ' + o.n + ': ' + esc(o.name || o.number)).join('<br>') : `<span class="dot ${d.ok ? 'ok' : ''}"></span>${esc(d.status)}`;
-    return `<button class="dv ${busy} ${S.dev === d.id ? 'selected' : ''}" data-dev="${d.id}" aria-pressed="${S.dev === d.id}">
+    const noD1 = d.id === 'device1' && S.session && S.session.device1 === false;
+    const act2 = `<span class="dvact"><button type="button" class="dva" data-dhold="${d.id}" ${on && !noD1 ? '' : 'disabled'} title="Put ${esc(d.name)} callers on hold">${icoHold}<span>Hold</span></button><button type="button" class="dva" data-ddrop="${d.id}" ${on && !noD1 ? '' : 'disabled'} title="Drop ${esc(d.name)} callers">${icoX}<span>Drop</span></button></span>`;
+    return `<div class="dvw"><button class="dv ${busy} ${S.dev === d.id ? 'selected' : ''}" data-dev="${d.id}" aria-pressed="${S.dev === d.id}">
       <span class="ico">${d.id === 'handset' ? icoHs : icoBoard}</span>
       <span class="body"><span class="t">${esc(d.name)}</span><span class="s">${sub}</span></span>
-      <span class="pick">${S.dev === d.id ? '● Active' : ''}</span></button>`;
+      <span class="pick">${S.dev === d.id ? '● Active' : ''}</span></button>${act2}</div>`;
   }).join('')}</div>`;
   p.querySelectorAll('[data-dev]').forEach(b => b.onclick = () => selectDev(b.dataset.dev));
+  p.querySelectorAll('[data-dhold]').forEach(b => b.onclick = () => {
+    const d = (S.snap.devices || []).find(x => x.id === b.dataset.dhold); if (!d) return;
+    for (const n of d.lines || []) { const l = L(n); if (l && l.state === 'connected' && l.device === d.id) act('/api/line/click', { n, device: d.id }); }
+  });
+  p.querySelectorAll('[data-ddrop]').forEach(b => b.onclick = () => act('/api/drop', { device: b.dataset.ddrop }, 'Dropped'));
 };
 PR.clock = () => {
   const p = $('#p-clock'); if (!p) return;
@@ -600,7 +610,7 @@ $('#tb-tools').onclick = () => {
     { label: S.layout.locked ? 'Unlock docking' : 'Lock docking', run: () => { S.layout.locked = !S.layout.locked; saveLayout(); renderDock(); } },
     { label: (lineIcons() ? '✓ ' : '') + 'Device buttons on each line', run: () => { store.set('ps-line-icons', !lineIcons()); renderPanels(); } },
     { label: (nextBump() ? '✓ ' : '') + 'Next puts Device 1 callers on hold', run: () => { store.set('ps-next-bump', !nextBump()); toast(nextBump() ? 'Next will put callers already on Device 1 on hold' : 'Next will add the caller to Device 1 with the others'); } },
-    { label: 'Reset layout', run: () => { S.layout = JSON.parse(JSON.stringify(DEFAULT_LAYOUT)); saveLayout(); renderDock(); } },
+    { label: 'Reset layout', run: () => { S.layout = JSON.parse(JSON.stringify(S.styleShown === 'desk' ? DESK_LAYOUT : DEFAULT_LAYOUT)); saveLayout(); renderDock(); } },
     { label: 'Change my password...', run: () => openMyPassword() },
     { label: 'Sign out (' + myName() + ')', run: () => signOut() },
     { label: 'About...', run: () => openAbout() }
@@ -684,9 +694,17 @@ function openLogo() {
   if ($('#lg-del')) $('#lg-del').onclick = async () => { try { await api('/api/admin/logo', { data: '' }); closeModal(); toast('Logo removed'); } catch (e) { $('#lg-err').textContent = e.message; } };
 }
 function applyStyle(st) {
-  st = st === 'studio' || st === 'tiles' ? st : '';
+  st = st === 'studio' || st === 'tiles' || st === 'desk' ? st : '';
   if (S.styleShown === st) return;
+  const prev = S.styleShown === undefined ? store.get('ps-style', '') : S.styleShown;
   S.styleShown = st;
+  // The Desk look has its own panel layout. Keep the old layout and put it back when leaving Desk.
+  if (st === 'desk' && prev !== 'desk') {
+    try { store.set('ps-layout-prev', S.layout); } catch (e) {}
+    S.layout = JSON.parse(JSON.stringify(DESK_LAYOUT)); saveLayout(); setTimeout(renderDock);
+  } else if (prev === 'desk' && st !== 'desk') {
+    S.layout = fixLayout(store.get('ps-layout-prev', null)); saveLayout(); setTimeout(renderDock);
+  }
   if (st) document.documentElement.dataset.style = st; else delete document.documentElement.dataset.style;
   try { store.set('ps-style', st); } catch (e) {}
 }
@@ -710,6 +728,7 @@ function openAccent() {
       <button type="button" data-style="" aria-pressed="${style === ''}"><span class="sw classic"><i></i><i></i></span><b>Classic</b><span class="small muted">Light or dark (follows Windows), solid colour lines.</span></button>
       <button type="button" data-style="studio" aria-pressed="${style === 'studio'}"><span class="sw studio"><i></i><i></i></span><b>Studio</b><span class="small muted">Dark console look, lines with a coloured edge.</span></button>
       <button type="button" data-style="tiles" aria-pressed="${style === 'tiles'}"><span class="sw tiles"><i></i><i></i><i></i></span><b>Tiles</b><span class="small muted">Tool rail on the left, big clock, lines as large tiles. Bold signage type.</span></button>
+      <button type="button" data-style="desk" aria-pressed="${style === 'desk'}"><span class="sw desk"><i></i><i></i><i></i></span><b>Desk</b><span class="small muted">Dark grey, two columns of lines, Hold and Drop under each device, big clock.</span></button>
     </div>
     <p class="small muted" style="margin:0 0 10px">The look and accent colour change on every screen. Line colours (ringing, on air, hold) keep their meaning.</p>
     <div class="acc-wrap">
@@ -1220,6 +1239,10 @@ function tick() {
   const c = new Date();
   $('#tbClock').textContent = c.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const bc = $('#bigclock'); if (bc) bc.textContent = c.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  if (S.styleShown === 'desk') {
+    $('#dcTime').textContent = c.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    $('#dcDate').textContent = c.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  }
 }
 setInterval(tick, 1000);
 

@@ -827,7 +827,7 @@ func (w *Web) hSettings(rw http.ResponseWriter, r *http.Request) {
 			Style string `json:"style"`
 		}
 		if verr = json.Unmarshal(req.Data, &in); verr == nil {
-			if in.Style != "" && in.Style != "studio" && in.Style != "tiles" {
+			if in.Style != "" && in.Style != "studio" && in.Style != "tiles" && in.Style != "desk" {
 				verr = errors.New("Unknown style.")
 			}
 			next.Style = in.Style

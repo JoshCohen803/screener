@@ -3,6 +3,18 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## 0.3.3 (2026-11-28)
+
+**New**
+- **Desk look.** A fourth look in Tools > Admin > *Look and accent colour*. Dark grey, with the
+  lines in two columns of wide bars (1-6 down the left, 7-12 down the right). Each line shows the
+  caller's name, location and point, with the timer and number on the right. The devices sit
+  along the bottom with *Hold* and *Drop* buttons under each one. On the right: Call Details,
+  Call Log and Saved Callers as tabs, a big clock, and the chat underneath. Line colours keep
+  their meaning (green on Device 1, blue on the Handset, yellow on hold, red ringing).
+  Picking Desk arranges the panels for it on that computer; going back to another look puts
+  your old arrangement back.
+
 ## 0.3.2 (2026-11-28)
 
 **New**
