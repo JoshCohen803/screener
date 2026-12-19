@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -149,9 +151,10 @@ type Engine struct {
 	stopCh   chan struct{}
 	stopped  chan struct{}
 
-	subMu sync.Mutex
-	subs  map[chan Snapshot]struct{}
-	last  Snapshot
+	subMu   sync.Mutex
+	subs    map[chan Snapshot]struct{}
+	last    Snapshot
+	lastKey []byte // last snapshot as JSON without its clock, to skip sending repeats
 }
 
 func NewEngine(p Paths, st *SettingsStore, lg *Logger) *Engine {
@@ -264,8 +267,19 @@ func (e *Engine) Current() Snapshot {
 
 func (e *Engine) publish() {
 	s := e.snapshot()
+	// Most commands and the 5-second check change nothing on screen. Only send a
+	// snapshot to the screens when something in it changed (the clock aside);
+	// the events stream re-sends the latest one every few seconds as a heartbeat.
+	k := s
+	k.Now = 0
+	key, err := json.Marshal(k)
 	e.subMu.Lock()
+	defer e.subMu.Unlock()
 	e.last = s
+	if err == nil && e.lastKey != nil && bytes.Equal(key, e.lastKey) {
+		return
+	}
+	e.lastKey = key
 	for ch := range e.subs {
 		select {
 		case ch <- s:
@@ -281,7 +295,6 @@ func (e *Engine) publish() {
 			}
 		}
 	}
-	e.subMu.Unlock()
 }
 
 // recovered notes something Screener fixed by itself. It shows quietly on the screen (no sound).
