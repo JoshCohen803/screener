@@ -5,6 +5,14 @@ Installers and update packages are on the [Releases](../../releases) page.
 
 ## 0.3.6 (2026-12-19)
 
+**Changed**
+- **Docked mode is much smaller.** Small is one thin row: the toolbar buttons (icons only), the
+  lines, then the clock and the dock and power buttons. Medium adds a second row so the lines
+  have room for the caller's name, and Large gives the lines more height.
+- **No title bar while docked, and always on top.** The window's minimise and close buttons are
+  hidden while it's docked, and it always stays on top. If it gets minimised anyway, it comes
+  straight back. To close Screener, undock it first with the arrow.
+
 **Fixed**
 - **The dock arrow always shows on the Screener PC.** Before, the arrow at the top right was
   hidden unless the window had been opened from the Screener desktop shortcut, with no

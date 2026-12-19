@@ -338,7 +338,7 @@ check("dock button offered on this PC while the keeper runs", call("/api/session
 check("dock: unknown size refused", "error" in call("/api/dock", {"dock": "huge"}))
 check("dock: medium", call("/api/dock", {"dock": "medium"}).get("ok"))
 with op.open(BASE + "/api/local/dock") as r: kd = json.loads(r.read())
-check("keeper sees docked + height", kd.get("dock") == "medium" and kd.get("height") == 260)
+check("keeper sees docked + height", kd.get("dock") == "medium" and kd.get("height") == 84)
 check("undock", call("/api/dock", {"dock": ""}).get("ok") and call("/api/session").get("dock") == "")
 
 # look and station logo
