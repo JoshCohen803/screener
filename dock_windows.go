@@ -21,7 +21,8 @@ import (
 // window keeper. Twice a second it asks the Screener service for the dock setting. When docked,
 // it registers a Windows "app bar" along the top of the screen (the same thing the taskbar uses),
 // so Windows reserves that strip: maximised windows and new windows start below it. The Screener
-// window is then moved into the strip and kept on top. Undocking removes the app bar and
+// window is then moved into the strip and kept on top, with its title bar (minimise and close
+// buttons) pushed just above the top of the screen; if it gets minimised it comes back. Undocking removes the app bar and
 // maximises the Screener window again. When the Screener window closes, the keeper removes the
 // app bar and exits.
 
@@ -39,6 +40,9 @@ var (
 	pMsgWaitForMultipleObjects = user32.NewProc("MsgWaitForMultipleObjects")
 	pEnumWindows               = user32.NewProc("EnumWindows")
 	pGetWindowThreadProcessId  = user32.NewProc("GetWindowThreadProcessId")
+	pGetWindowTextW            = user32.NewProc("GetWindowTextW")
+	pEnumChildWindows          = user32.NewProc("EnumChildWindows")
+	pGetWindowLongPtrW         = user32.NewProc("GetWindowLongPtrW")
 	pIsWindowVisible           = user32.NewProc("IsWindowVisible")
 	pIsWindow                  = user32.NewProc("IsWindow")
 	pIsIconic                  = user32.NewProc("IsIconic")
@@ -64,8 +68,9 @@ const (
 	abeTop        = 1
 	abnPosChanged = 1
 
-	swRestore  = 9
-	swMaximize = 3
+	swRestore        = 9
+	swShowNoActivate = 4
+	swMaximize       = 3
 
 	swpNoActivate = 0x0010
 	swpNoZOrder   = 0x0004
@@ -74,6 +79,7 @@ const (
 	wsVisible               = 0x10000000
 	wsExToolWindow          = 0x00000080
 	wsExNoActivate          = 0x08000000
+	wsExTopmost             = 0x00000008
 	gwOwner                 = 4
 	qsAllInput              = 0x04FF
 	pmRemove                = 1
@@ -83,6 +89,7 @@ const (
 var (
 	hwndTopmost   = ^uintptr(0)     // HWND_TOPMOST (-1)
 	hwndNoTopmost = ^uintptr(0) - 1 // HWND_NOTOPMOST (-2)
+	gwlExStyle    = ^uintptr(19)    // GWL_EXSTYLE (-20)
 )
 
 type rect struct{ Left, Top, Right, Bottom int32 }
@@ -132,6 +139,7 @@ type windowKeeper struct {
 	pid    uint32
 	port   int
 	proc   windows.Handle // the browser process, to notice when it ends
+	byName bool           // the browser handed the window to another of its processes: find it by title
 	win    uintptr        // the Screener browser window
 	bar    uintptr        // our app bar window (only while docked)
 	cbMsg  uint32
@@ -205,6 +213,7 @@ func runWindowKeeper(pid, port int) {
 func (k *windowKeeper) loop() {
 	defer k.undock(false)
 	started := time.Now()
+	lost := started
 	nextPoll := time.Time{}
 	for {
 		// Pump our window messages for up to 250 ms.
@@ -223,21 +232,33 @@ func (k *windowKeeper) loop() {
 		}
 		nextPoll = time.Now().Add(500 * time.Millisecond)
 
-		// The browser has closed: done.
-		if ev, _ := windows.WaitForSingleObject(k.proc, 0); ev == windows.WAIT_OBJECT_0 {
-			return
+		// The browser process we started has ended. Sometimes the browser passes the window to
+		// another of its own processes and exits, so look for the Screener window by its title
+		// from then on, and stop only once no Screener window is left.
+		if !k.byName {
+			if ev, _ := windows.WaitForSingleObject(k.proc, 0); ev == windows.WAIT_OBJECT_0 {
+				k.byName, k.win, lost = true, 0, time.Now()
+			}
 		}
 		if k.win == 0 || !isWindow(k.win) {
-			k.win = findMainWindow(k.pid)
+			if k.byName {
+				k.win = findWindowByTitle(appTitle)
+			} else {
+				k.win = findMainWindow(k.pid)
+			}
 			if k.win == 0 {
 				if k.bar != 0 {
 					k.undock(false)
+				}
+				if k.byName && time.Since(lost) > 15*time.Second {
+					return // the Screener window has closed
 				}
 				if time.Since(started) > 2*time.Minute {
 					return // never found a window
 				}
 				continue
 			}
+			lost = time.Now()
 		}
 		var st struct {
 			Dock   string `json:"dock"`
@@ -266,16 +287,23 @@ func isWindow(h uintptr) bool { r, _, _ := pIsWindow.Call(h); return r != 0 }
 // findMainWindow finds the browser's visible top-level app window.
 // (One callback for the whole run: Windows callbacks made with NewCallback are never freed.)
 var (
-	findPID  uint32
-	findBest int32
-	findHit  uintptr
-	findCB   uintptr
+	findPID   uint32
+	findTitle string
+	findBest  int32
+	findHit   uintptr
+	findCB    uintptr
 )
 
 func findEach(h uintptr, _ uintptr) uintptr {
 	var p uint32
 	pGetWindowThreadProcessId.Call(h, uintptr(unsafe.Pointer(&p)))
-	if p != findPID {
+	if findTitle != "" {
+		t := make([]uint16, 128)
+		n, _, _ := pGetWindowTextW.Call(h, uintptr(unsafe.Pointer(&t[0])), 128)
+		if windows.UTF16ToString(t[:n]) != findTitle {
+			return 1
+		}
+	} else if p != findPID {
 		return 1
 	}
 	if v, _, _ := pIsWindowVisible.Call(h); v == 0 {
@@ -301,8 +329,19 @@ func findMainWindow(pid uint32) uintptr {
 	if findCB == 0 {
 		findCB = syscall.NewCallback(findEach)
 	}
-	findPID, findBest, findHit = pid, 0, 0
+	findPID, findTitle, findBest, findHit = pid, "", 0, 0
 	pEnumWindows.Call(findCB, 0)
+	return findHit
+}
+
+// findWindowByTitle finds the largest visible browser app window with exactly this title.
+func findWindowByTitle(title string) uintptr {
+	if findCB == 0 {
+		findCB = syscall.NewCallback(findEach)
+	}
+	findPID, findTitle, findBest, findHit = 0, title, 0, 0
+	pEnumWindows.Call(findCB, 0)
+	findTitle = ""
 	return findHit
 }
 
@@ -389,23 +428,77 @@ func (k *windowKeeper) target() rect {
 	return r
 }
 
+// windowFor returns where the Screener window goes so that only its page fills the strip r:
+// the title bar (with its minimise and close buttons) and the borders sit just outside the
+// strip, above the top of the screen. The page's own area is the browser's content child
+// window; if it can't be found, the whole window goes in the strip.
+func (k *windowKeeper) windowFor(r rect) rect {
+	var w rect
+	pGetWindowRect.Call(k.win, uintptr(unsafe.Pointer(&w)))
+	c, ok := contentRect(k.win)
+	if !ok || c.Top < w.Top || c.Bottom > w.Bottom || c.Left < w.Left || c.Right > w.Right {
+		return r
+	}
+	return rect{r.Left - (c.Left - w.Left), r.Top - (c.Top - w.Top), r.Right + (w.Right - c.Right), r.Bottom + (w.Bottom - c.Bottom)}
+}
+
 func (k *windowKeeper) moveWindow(r rect) {
+	if i, _, _ := pIsIconic.Call(k.win); i != 0 {
+		pShowWindow.Call(k.win, swShowNoActivate)
+	}
 	if z, _, _ := pIsZoomed.Call(k.win); z != 0 {
 		pShowWindow.Call(k.win, swRestore)
 	}
-	pSetWindowPos.Call(k.win, hwndTopmost, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), swpNoActivate)
+	t := k.windowFor(r)
+	pSetWindowPos.Call(k.win, hwndTopmost, uintptr(t.Left), uintptr(t.Top), uintptr(t.Right-t.Left), uintptr(t.Bottom-t.Top), swpNoActivate)
 }
 
-// keepInPlace puts the window back if it was moved or maximised. A minimised window is left alone.
+// keepInPlace puts the window back if it was moved, maximised or minimised, and keeps it on top.
 func (k *windowKeeper) keepInPlace() {
 	if i, _, _ := pIsIconic.Call(k.win); i != 0 {
+		k.moveWindow(k.target())
 		return
 	}
 	var cur rect
 	pGetWindowRect.Call(k.win, uintptr(unsafe.Pointer(&cur)))
-	if t := k.target(); cur != t {
+	ex, _, _ := pGetWindowLongPtrW.Call(k.win, gwlExStyle)
+	if t := k.target(); cur != k.windowFor(t) || ex&wsExTopmost == 0 {
 		k.moveWindow(t)
 	}
+}
+
+// contentRect finds the screen rectangle of the page inside a browser window: its largest
+// visible content child window.
+var (
+	contentCB   uintptr
+	contentBest int32
+	contentHit  rect
+)
+
+func contentEach(h uintptr, _ uintptr) uintptr {
+	if v, _, _ := pIsWindowVisible.Call(h); v == 0 {
+		return 1
+	}
+	buf := make([]uint16, 64)
+	pGetClassNameW.Call(h, uintptr(unsafe.Pointer(&buf[0])), 64)
+	if windows.UTF16ToString(buf) != "Chrome_RenderWidgetHostHWND" {
+		return 1
+	}
+	var r rect
+	pGetWindowRect.Call(h, uintptr(unsafe.Pointer(&r)))
+	if a := (r.Right - r.Left) * (r.Bottom - r.Top); a > contentBest {
+		contentBest, contentHit = a, r
+	}
+	return 1
+}
+
+func contentRect(win uintptr) (rect, bool) {
+	if contentCB == 0 {
+		contentCB = syscall.NewCallback(contentEach)
+	}
+	contentBest, contentHit = 0, rect{}
+	pEnumChildWindows.Call(win, contentCB, 0)
+	return contentHit, contentBest > 0
 }
 
 // undock removes the app bar. With restore, the Screener window is maximised again.

@@ -82,9 +82,12 @@ const DOCK_SIZES = [['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']
 function applyDock() {
   const ss = S.session || {};
   const b = $('#tb-dock');
-  b.hidden = !(ss.local && ss.dockable && ss.screenOK);
+  // Always shown on this PC. Docking itself needs the window opened from the Screener shortcut.
+  b.hidden = !(ss.local && ss.screenOK);
   b.classList.toggle('on', !!ss.dock);
-  b.title = ss.dock ? 'Docked to the top of the screen (click to undock or change size)' : 'Dock to the top of the screen';
+  b.classList.toggle('off', !ss.dockable);
+  b.title = !ss.dockable ? 'Docking isn\'t ready in this window (click for how to fix)'
+    : ss.dock ? 'Docked to the top of the screen (click to undock or change size)' : 'Dock to the top of the screen';
   // Compact view only in the docked (short) window, not in other browser windows on this PC.
   const compact = !!(ss.local && ss.dock && ss.screenOK) && window.innerHeight < 480;
   if (compact === !!S.compact) return;
@@ -98,6 +101,13 @@ async function setDock(d) {
 }
 function openDockMenu() {
   const cur = (S.session || {}).dock || '';
+  if (!(S.session || {}).dockable) {
+    openMenu($('#tb-dock'), [
+      { label: 'Docking isn\'t ready in this window. To fix: close every Screener window, then open Screener from the desktop shortcut.' },
+      ...(cur ? ['-', { label: 'Undock', run: () => setDock('') }] : [])
+    ]);
+    return;
+  }
   openMenu($('#tb-dock'), [
     ...DOCK_SIZES.map(([k, nm]) => ({ label: (cur === k ? '✓ ' : '') + (cur ? 'Size: ' : 'Dock to top: ') + nm, run: () => setDock(k) })),
     ...(cur ? ['-', { label: 'Undock', run: () => setDock('') }] : [])

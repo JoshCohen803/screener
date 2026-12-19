@@ -1502,7 +1502,7 @@ func (w *Web) hTestRecordings(rw http.ResponseWriter, r *http.Request) {
 // twice a second and docks or undocks the window. The dock button only shows on this PC, while
 // the keeper is running.
 
-var dockHeights = map[string]int{"small": 190, "medium": 260, "large": 360}
+var dockHeights = map[string]int{"small": 48, "medium": 84, "large": 130}
 
 func (w *Web) keeperAlive() bool {
 	w.mu.Lock()

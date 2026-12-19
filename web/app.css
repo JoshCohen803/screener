@@ -615,6 +615,7 @@ html[data-style="desk"] .cd-head{flex-wrap:wrap;gap:2px 10px}
 
 /* ---------------- docked (compact) view: toolbar + one strip of lines ---------------- */
 .tb.pwr.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+#tb-dock.off{opacity:.6}
 html.compact body{min-height:0;overflow:hidden}
 html.compact .dock{grid-template-columns:minmax(0,1fr) !important;height:auto;min-height:0;padding:4px 0}
 html.compact .app{display:flex !important;flex-direction:column;height:100vh}
@@ -646,3 +647,32 @@ html.compact[data-style="tiles"] .tb-right .clock{font-size:16px;margin-right:0}
 html.compact[data-style="tiles"] .tb-right .chip,html.compact[data-style="tiles"] .tb-right .tb.pwr{color:#fff;border-color:rgba(255,255,255,.4)}
 html.compact[data-style="tiles"] .wordmark{color:#fff}
 html.compact[data-style="tiles"] .tb-sep{width:2px;height:auto;margin:4px 2px}
+
+/* ---- docked view, slimmer: icon-only toolbar; under 80px tall everything goes in one row ---- */
+html.compact .toolbar{padding-block:2px !important;gap:2px !important}
+html.compact .tb{font-size:0 !important;min-width:0 !important;padding:4px 7px !important;gap:0 !important}
+html.compact .tb svg{width:18px;height:18px}
+html.compact .tb-badge{font-size:10px}
+html.compact .tb-sep{margin:3px 2px !important}
+html.compact .tb-right{gap:6px !important;padding-left:8px !important}
+html.compact .tb-right .user,html.compact .tb-right .wordmark,html.compact .tb-right .station-logo{display:none !important}
+html.compact .tb-right .clock{font-size:13px !important}
+html.compact .tb.pwr{padding:3px 5px !important}
+html.compact .banner{padding:2px 10px;font-size:12px}
+html.compact .dock{padding:2px 0 !important}
+html.compact #z-L1 .zbody{padding:2px 4px !important}
+html.compact .lines{gap:3px !important}
+@media (max-height:79px){
+  html.compact .app{flex-direction:row !important;align-items:stretch}
+  html.compact .toolbar-wrap,html.compact .toolbar{display:contents !important}
+  html.compact .toolbar > .tb,html.compact .toolbar > .tb-sep{order:1;align-self:center}
+  html.compact .toolbar > .tb{color:var(--on-brand)}
+  html.compact .app{background:var(--brand)}
+  html.compact .dock{order:2;flex:1;min-width:0;padding:2px 0 !important;background:var(--bg)}
+  html.compact .tb-right{order:3;color:var(--on-brand);padding:0 8px !important;margin:0}
+  html.compact #banners{position:fixed;left:50%;top:0;transform:translateX(-50%);z-index:20;pointer-events:none}
+  html.compact .lines .lb,html.compact .lb.withdev{grid-template-columns:24px minmax(0,1fr) auto !important;grid-template-rows:minmax(0,1fr) !important;grid-template-areas:"n mid info" !important}
+  html.compact .lb .mid .sub{display:none !important}
+  html.compact .lb .n{font-size:14px !important}
+  html.compact .lines{grid-template-columns:repeat(auto-fit,minmax(130px,1fr)) !important}
+}
