@@ -81,6 +81,14 @@ button.chip{background:transparent;color:inherit;font:inherit;font-size:12px;cur
 .lb.sel{outline:2px solid var(--fg);outline-offset:1px}
 .lb.closed{opacity:.5}
 .lb.idle .info{visibility:hidden}
+.lb.idle.failed .info{visibility:visible}
+.lb.idle.failed{border-color:var(--ban)}
+.lb.idle.failed .r1>span:first-child{color:var(--ban);font-weight:600}
+.cd-fail{border-left:3px solid var(--ban)}
+.failnotes{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(64px + env(safe-area-inset-bottom,0px));z-index:81;display:flex;flex-direction:column;gap:6px;width:min(560px,calc(100% - 32px))}
+.failnote{display:flex;align-items:flex-start;gap:10px;background:var(--ban);color:#fff;padding:10px 12px 10px 16px;border-radius:8px;font-size:13px;box-shadow:var(--shadow)}
+.failnote span{flex:1}
+.failnote-x{background:none;border:0;color:#fff;font-size:18px;line-height:1;cursor:pointer;padding:0 2px}
 .lb.live{background:var(--live);border-color:var(--live);color:#fff}
 .lb.live .n,.lb.live .info,.lb.live .info .r1{border-color:rgba(255,255,255,.35)}
 .lb.hs{background:var(--hs);border-color:var(--hs);color:#fff}

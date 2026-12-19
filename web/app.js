@@ -49,6 +49,19 @@ async function act(path, body, okMsg) {
 }
 
 let tt;
+/* a message that stays until someone closes it (for example, why an outgoing call failed) */
+function note(m) {
+  let box = $('#notes');
+  if (!box) { box = document.createElement('div'); box.id = 'notes'; box.className = 'failnotes'; box.setAttribute('role', 'alert'); document.body.appendChild(box); }
+  const n = document.createElement('div'); n.className = 'failnote';
+  n.innerHTML = `<span></span><button class="failnote-x" title="Close" aria-label="Close message">×</button>`;
+  n.firstChild.textContent = m;
+  n.querySelector('button').onclick = () => n.remove();
+  box.appendChild(n);
+  while (box.children.length > 4) box.firstChild.remove();
+}
+const FAIL_SHOW_MS = 10 * 60 * 1000; // a failed call's note stays on its line this long
+const failedNow = l => l.state === 'idle' && l.failed && serverNow() - l.failedAt < FAIL_SHOW_MS;
 function toast(m, bad) {
   const t = $('#toast'); t.textContent = m; t.hidden = false; t.style.background = bad ? 'var(--ban)' : ''; t.style.color = bad ? '#fff' : '';
   clearTimeout(tt); tt = setTimeout(() => t.hidden = true, bad ? 5000 : 2600);
@@ -162,7 +175,7 @@ function connect() {
     applyAccent(snap.accent || ''); applyStyle(snap.style || ''); applyLogo(snap.logoVer || 0);
     S.disconnected = false;
     for (const a of snap.alerts || []) {
-      if (a.id > S.seenAlert) { if (!S.firstSnap) toast(a.text, true); S.seenAlert = a.id; }
+      if (a.id > S.seenAlert) { if (!S.firstSnap) (a.sticky ? note : toast)(a.text, true); S.seenAlert = a.id; }
     }
     S.firstSnap = false;
     render();
@@ -184,7 +197,7 @@ function fmt(ms) {
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
 }
 function stateText(l) {
-  if (l.state === 'idle') return l.notSetUp ? 'Not set up' : (l.closed ? 'Closed' : '');
+  if (l.state === 'idle') return l.notSetUp ? 'Not set up' : (l.closed ? 'Closed' : (failedNow(l) ? 'Call failed' : ''));
   return { ringing: 'Ringing', dialing: 'Dialing', held: 'Held', connected: 'Connected · ' + (devName[l.device] || '') }[l.state] || l.state;
 }
 function lineCls(l) {
@@ -192,7 +205,7 @@ function lineCls(l) {
   if (l.state === 'ringing') return 'ring';
   if (l.state === 'held') return 'hold';
   if (l.state === 'dialing') return 'dialing';
-  return 'idle' + (l.notSetUp ? ' closed' : (l.closed ? ' uclosed' : ''));
+  return 'idle' + (l.notSetUp ? ' closed' : (l.closed ? ' uclosed' : (failedNow(l) ? ' failed' : '')));
 }
 const L = n => (S.snap && S.snap.lines || []).find(l => l.n === n);
 
@@ -296,9 +309,9 @@ PR.lines = () => {
       ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
       : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span><span class="loc">${esc(l.location || '')}</span><span class="cmt">${esc(l.point || '')}</span>`;
     const icons = lineIcons() ? `<span class="ldev">${[['handset', icoHs, 'Handset'], ['device1', icoBoard, 'Device 1']].filter(([d]) => d !== 'device1' || !S.session || S.session.device1 !== false).map(([d, ico, nm]) => (l.state === 'ringing' || l.state === 'held' || l.state === 'connected') ? `<span class="ldv ${l.state === 'connected' && l.device === d ? 'on' : ''}" role="button" tabindex="0" data-mv="${l.n}:${d}" title="${l.state === 'connected' && l.device === d ? 'Hold' : 'Put on ' + nm}" aria-label="Line ${l.n}: ${nm}">${ico}</span>` : `<span class="ldv off" aria-hidden="true" title="${nm} (when this line has a call)">${ico}</span>`).join('')}</span>` : '';
-    return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''} ${lineIcons() ? 'withdev' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}">
+    return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''} ${lineIcons() ? 'withdev' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}"${failedNow(l) ? ` title="Call to ${esc(l.failedNumber)} failed: ${esc(l.failed)}"` : ''}>
       <span class="n">${l.n}</span><span class="mid">${mid}</span>${icons}
-      <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(l.number)}</span></span>
+      <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(failedNow(l) ? l.failedNumber : l.number)}</span></span>
     </button>`;
   }).join('')}</div>`;
   p.querySelectorAll('[data-mv]').forEach(x => {
@@ -356,6 +369,7 @@ PR.details = () => {
   if (!l) { p.innerHTML = '<div class="zempty"></div>'; return; }
   const ro = l.state === 'idle' ? 'disabled' : '';
   p.innerHTML = `<div class="cd-head"><b>Call Details - Line ${l.n}</b><span class="callstart">${l.state === 'idle' ? '' : 'Call start ' + new Date(l.callStart).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }) + ' · ' + esc(l.label)}</span></div>
+  ${failedNow(l) ? `<div class="cd-flag cd-fail"><b>Call to ${esc(l.failedNumber)} failed.</b> ${esc(l.failed)}</div>` : ''}
   ${l.state !== 'idle' && (l.flag || l.note || l.calls) ? `<div class="cd-flag">${flagTag(l.flag)} ${l.calls ? `<b>${ordinal(l.calls + 1)} call</b> from this number.` : ''} ${esc(l.note || '')}</div>` : ''}
   <div class="details">
     <div class="field span2"><label for="d-name">Name</label><input type="text" id="d-name" maxlength="80" value="${esc(l.name)}" ${ro}></div>

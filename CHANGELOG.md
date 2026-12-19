@@ -3,6 +3,17 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## 0.3.5 (2026-12-19)
+
+**Fixed**
+- **Failed outgoing calls now say why.** Before, when the SIP provider turned down an outgoing
+  call, the line just went back to empty with no message. Now a red message explains what
+  happened in plain words (busy, number not found, the SIP provider refused the call, the login
+  wasn't accepted, and so on), with the SIP provider's own answer at the end, such as
+  "(SIP 403 Forbidden)". The message stays until you close it. The line shows "Call failed" and
+  the number for 10 minutes, and Call Details for that line shows the full reason. The call log
+  records it as "call failed" with the SIP code.
+
 ## 0.3.4 (2026-11-28)
 
 **New**
