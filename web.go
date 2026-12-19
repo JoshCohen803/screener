@@ -592,7 +592,13 @@ func (w *Web) hEvents(rw http.ResponseWriter, r *http.Request) {
 			}
 			fl.Flush()
 		case <-ping.C:
-			if _, err := fmt.Fprint(rw, ": ping\n\n"); err != nil {
+			// Heartbeat: the latest snapshot with a fresh clock. The engine only sends
+			// snapshots when something changes, and the screen uses this to know it is
+			// still connected and to keep its call timers in step with this PC.
+			s := w.app.engine.Current()
+			s.Now = nowMs()
+			b, _ := json.Marshal(s)
+			if _, err := fmt.Fprintf(rw, "data: %s\n\n", b); err != nil {
 				return
 			}
 			fl.Flush()

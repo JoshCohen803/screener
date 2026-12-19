@@ -171,6 +171,10 @@ function connect() {
     lastMsg = Date.now();
     const snap = JSON.parse(ev.data);
     S.offset = snap.now - Date.now();
+    // Heartbeats repeat the last snapshot with a new clock: nothing to redraw.
+    const key = ev.data.replace(/"now":\d+,?/, '');
+    if (!S.disconnected && key === S.snapKey) return;
+    S.snapKey = key;
     S.snap = snap;
     applyAccent(snap.accent || ''); applyStyle(snap.style || ''); applyLogo(snap.logoVer || 0);
     S.disconnected = false;
@@ -190,6 +194,13 @@ function connect() {
 setInterval(() => { if (es && lastMsg && Date.now() - lastMsg > 45000) { S.disconnected = true; renderBanners(); connect(); } }, 10000);
 
 /* ---------------- rendering ---------------- */
+// Replaces an element's contents only when the HTML is different. Rebuilding
+// unchanged lists makes the browser redo layout and restarts the ring flash.
+function setHTML(el, html) {
+  if (el._html === html) return false;
+  el.innerHTML = html; el._html = html;
+  return true;
+}
 function fmt(ms) {
   if (!ms) return '';
   const s = Math.max(0, Math.floor((serverNow() - ms) / 1000));
@@ -230,7 +241,7 @@ function renderBanners() {
     if (s.phonesOff) b.push(['info', 'Phones off']);
     else if (s.engineState !== 'running') b.push([s.engineState === 'starting' ? 'info' : 'warn', s.engineDetail || ('Phone system: ' + s.engineState)]);
   }
-  $('#banners').innerHTML = b.map(([k, t]) => `<div class="banner ${k} wrap">${esc(t)}</div>`).join('');
+  setHTML($('#banners'), b.map(([k, t]) => `<div class="banner ${k} wrap">${esc(t)}</div>`).join(''));
 }
 
 /* ---- dock ---- */
@@ -303,17 +314,19 @@ const PR = {};
 PR.lines = () => {
   const p = $('#p-lines'); if (!p || !S.snap) return;
   const lines = S.snap.lines || [];
-  if (!lines.length) { p.innerHTML = '<div class="zempty">No lines</div>'; return; }
-  p.innerHTML = `<div class="lines" style="--rows:${Math.ceil(lines.length / 2)}">${lines.map(l => {
+  if (!lines.length) { setHTML(p, '<div class="zempty">No lines</div>'); return; }
+  const changed = setHTML(p, `<div class="lines" style="--rows:${Math.ceil(lines.length / 2)}">${lines.map(l => {
     const mid = l.state === 'idle'
       ? `<span class="lbl ${l.closed ? 'muted' : ''}">${esc(l.label)}</span>`
       : `<span class="who">${l.queue ? `<span class="qtag">NEXT ${l.queue}</span>` : ''}${esc(l.name || l.label)}${l.test ? '<span class="tag">TEST</span>' : ''}${flagTag(l.flag)}${l.calls ? `<span class="ctag" title="Earlier calls from this number">${ordinal(l.calls + 1)} call</span>` : ''}</span><span class="sub">${esc(l.location || l.point || '')}</span><span class="loc">${esc(l.location || '')}</span><span class="cmt">${esc(l.point || '')}</span>`;
     const icons = lineIcons() ? `<span class="ldev">${[['handset', icoHs, 'Handset'], ['device1', icoBoard, 'Device 1']].filter(([d]) => d !== 'device1' || !S.session || S.session.device1 !== false).map(([d, ico, nm]) => (l.state === 'ringing' || l.state === 'held' || l.state === 'connected') ? `<span class="ldv ${l.state === 'connected' && l.device === d ? 'on' : ''}" role="button" tabindex="0" data-mv="${l.n}:${d}" title="${l.state === 'connected' && l.device === d ? 'Hold' : 'Put on ' + nm}" aria-label="Line ${l.n}: ${nm}">${ico}</span>` : `<span class="ldv off" aria-hidden="true" title="${nm} (when this line has a call)">${ico}</span>`).join('')}</span>` : '';
     return `<button class="lb ${lineCls(l)} ${S.sel === l.n ? 'sel' : ''} ${lineIcons() ? 'withdev' : ''}" id="line-${l.n}" data-line="${l.n}" aria-label="Line ${l.n} ${esc(l.label)} ${esc(stateText(l))}"${failedNow(l) ? ` title="Call to ${esc(l.failedNumber)} failed: ${esc(l.failed)}"` : ''}>
       <span class="n">${l.n}</span><span class="mid">${mid}</span>${icons}
-      <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm">${l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart)}</span></span><span class="r2">${esc(failedNow(l) ? l.failedNumber : l.number)}</span></span>
+      <span class="info"><span class="r1"><span>${esc(stateText(l))}</span><span class="mono tm"></span></span><span class="r2">${esc(failedNow(l) ? l.failedNumber : l.number)}</span></span>
     </button>`;
-  }).join('')}</div>`;
+  }).join('')}</div>`);
+  updateTimers();
+  if (!changed) return;
   p.querySelectorAll('[data-mv]').forEach(x => {
     const go = e => { e.stopPropagation(); e.preventDefault(); if (S.dropArmed) return; const [n, d] = x.dataset.mv.split(':'); S.sel = +n; act('/api/line/click', { n: +n, device: d, move: true }); };
     x.onclick = go; x.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') go(e); };
@@ -329,7 +342,7 @@ const icoHs = '<svg viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><re
 const icoBoard = '<svg viewBox="0 0 24 24"><path d="M6 3v18M12 3v18M18 3v18"/><rect x="4" y="13" width="4" height="3" rx=".5"/><rect x="10" y="6" width="4" height="3" rx=".5"/><rect x="16" y="10" width="4" height="3" rx=".5"/></svg>';
 PR.devices = () => {
   const p = $('#p-devices'); if (!p || !S.snap) return;
-  p.innerHTML = `<div class="devices">${(S.snap.devices || []).map(d => {
+  const changed = setHTML(p, `<div class="devices">${(S.snap.devices || []).map(d => {
     const ons = (d.lines || []).map(n => L(n)).filter(Boolean);
     const on = ons[0];
     const busy = on ? (d.id === 'device1' ? 'busy-live' : 'busy-hs') : '';
@@ -340,7 +353,8 @@ PR.devices = () => {
       <span class="ico">${d.id === 'handset' ? icoHs : icoBoard}</span>
       <span class="body"><span class="t">${esc(d.name)}</span><span class="s">${sub}</span></span>
       <span class="pick">${S.dev === d.id ? '● Active' : ''}</span></button>${act2}</div>`;
-  }).join('')}</div>`;
+  }).join('')}</div>`);
+  if (!changed) return;
   p.querySelectorAll('[data-dev]').forEach(b => b.onclick = () => selectDev(b.dataset.dev));
   p.querySelectorAll('[data-dhold]').forEach(b => b.onclick = () => {
     const d = (S.snap.devices || []).find(x => x.id === b.dataset.dhold); if (!d) return;
@@ -406,8 +420,8 @@ PR.chat = () => {
   const me = myName();
   const box = $('#chatMsgs');
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
-  box.innerHTML = S.chat.map(m => `<div class="msg ${m.from === me ? 'me' : ''}"><span class="who">${esc(m.from)} · ${new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>${esc(m.text)}</div>`).join('');
-  if (atEnd || S.chatJump) box.scrollTop = box.scrollHeight;
+  const changed = setHTML(box, S.chat.map(m => `<div class="msg ${m.from === me ? 'me' : ''}"><span class="who">${esc(m.from)} · ${new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>${esc(m.text)}</div>`).join(''));
+  if (changed && (atEnd || S.chatJump)) box.scrollTop = box.scrollHeight;
   S.chatJump = false;
 };
 function myName() {
@@ -443,10 +457,11 @@ async function fetchLog(force) {
 function drawLog() {
   const b = $('#logBody'); if (!b) return;
   const rows = S.logRows || [];
-  b.innerHTML = rows.length ? `<table class="ptable"><tbody>${rows.map((r, i) => {
+  const changed = setHTML(b, rows.length ? `<table class="ptable"><tbody>${rows.map((r, i) => {
     const d = S.dirMap && S.dirMap[numKey(r.number)];
     return `<tr><td class="small muted nowrap">${esc(r.time.slice(5, 16))}</td><td><b>${esc(r.name || (d && d.name) || '')}</b>${flagTag(d && d.flag)}<div class="small muted">${esc(r.location)} · ${esc(r.direction === 'out' ? 'called out' : r.ended)}${r.seconds ? ' · ' + fmtSec(r.seconds) : ''}</div></td><td class="mono small nowrap">${esc(r.number)}</td><td class="nowrap"><button class="btn sm" data-cb="${i}">Call back</button> <button class="btn sm" data-fl="${i}" aria-label="Save / flag caller">★</button></td></tr>`;
-  }).join('')}</tbody></table>` : '<div class="zempty">No calls yet</div>';
+  }).join('')}</tbody></table>` : '<div class="zempty">No calls yet</div>');
+  if (!changed) return;
   b.querySelectorAll('[data-cb]').forEach(x => x.onclick = () => openMakeCall(rows[+x.dataset.cb].number));
   b.querySelectorAll('[data-fl]').forEach(x => x.onclick = () => { const r = rows[+x.dataset.fl]; openDirEntry(S.dirMap && S.dirMap[numKey(r.number)] || { number: r.number, name: r.name, location: r.location }); });
 }
@@ -465,7 +480,8 @@ function drawDir() {
   const b = $('#dirBody'); if (!b) return;
   const q = ($('#dirQ').value || '').toLowerCase().trim();
   const rows = (S.dir || []).filter(d => !q || (d.name + ' ' + d.location + ' ' + d.number + ' ' + d.flag + ' ' + d.note).toLowerCase().includes(q));
-  b.innerHTML = rows.length ? `<table class="ptable"><tbody>${rows.map((d, i) => `<tr><td><b>${esc(d.name || '(no name)')}</b>${flagTag(d.flag)}${d.blocked ? '<span class="ftag f-Banned">BLOCKED</span>' : ''}<div class="small muted">${esc([d.location, d.note].filter(Boolean).join(' · '))}</div></td><td class="mono small nowrap">${esc(d.number)}</td><td class="nowrap"><button class="btn sm" data-dd="${i}">Dial</button> <button class="btn sm" data-de="${i}">Edit</button></td></tr>`).join('')}</tbody></table>` : `<div class="zempty">${q ? 'No match' : 'No saved callers yet. Type a name in Call Details and it is saved when the call ends.'}</div>`;
+  const changed = setHTML(b, rows.length ? `<table class="ptable"><tbody>${rows.map((d, i) => `<tr><td><b>${esc(d.name || '(no name)')}</b>${flagTag(d.flag)}${d.blocked ? '<span class="ftag f-Banned">BLOCKED</span>' : ''}<div class="small muted">${esc([d.location, d.note].filter(Boolean).join(' · '))}</div></td><td class="mono small nowrap">${esc(d.number)}</td><td class="nowrap"><button class="btn sm" data-dd="${i}">Dial</button> <button class="btn sm" data-de="${i}">Edit</button></td></tr>`).join('')}</tbody></table>` : `<div class="zempty">${q ? 'No match' : 'No saved callers yet. Type a name in Call Details and it is saved when the call ends.'}</div>`);
+  if (!changed) return;
   b.querySelectorAll('[data-dd]').forEach(x => x.onclick = () => openMakeCall(rows[+x.dataset.dd].number));
   b.querySelectorAll('[data-de]').forEach(x => x.onclick = () => openDirEntry(rows[+x.dataset.de]));
 }
@@ -1283,11 +1299,20 @@ function openBackup() {
 }
 
 /* ---------------- clock ---------------- */
-function tick() {
+function updateTimers() {
   if (S.snap) for (const l of S.snap.lines || []) {
-    const el = document.querySelector('#line-' + l.n + ' .tm');
-    if (el && l.state !== 'idle') el.textContent = fmt(l.stateSince) + ' / ' + fmt(l.callStart);
+    const el = document.getElementById('line-' + l.n); if (!el) continue;
+    const tm = el.querySelector('.tm'); if (!tm) continue;
+    const t = l.state === 'idle' ? '' : fmt(l.stateSince) + ' / ' + fmt(l.callStart);
+    if (tm.textContent !== t) tm.textContent = t;
   }
+}
+function tick() {
+  updateTimers();
+  // A failed call's note goes away after a while with no new snapshot: redraw then.
+  const fsig = S.snap ? (S.snap.lines || []).map(l => failedNow(l) ? 1 : 0).join('') : '';
+  if (S.failSig !== undefined && fsig !== S.failSig) renderPanels();
+  S.failSig = fsig;
   const c = new Date();
   $('#tbClock').textContent = c.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const bc = $('#bigclock'); if (bc) bc.textContent = c.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
