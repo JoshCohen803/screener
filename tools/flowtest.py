@@ -148,7 +148,13 @@ check("dialed with leading 1", "sofia/gateway/" + CALLERS + "/18035554321" in fa
 
 r = call("/api/makecall", {"n": 4, "number": "8035550000", "device": "handset"}); wait(1.8)
 L, s = lines()
-check("busy outgoing call frees line + alert", L[4]["state"] == "idle" and any("busy" in a["text"] for a in s["alerts"]))
+check("busy outgoing call frees line + alert", L[4]["state"] == "idle" and any("busy" in a["text"] for a in s["alerts"]) and L[4].get("failed") == "The line is busy.")
+
+r = call("/api/makecall", {"n": 4, "number": "8035550403", "device": "handset"}); wait(1.0)
+L, s = lines()
+check("SIP 403 outgoing call: line freed, reason kept on line, message stays up",
+      L[4]["state"] == "idle" and "SIP 403 Forbidden" in L[4].get("failed", "") and "0403" in L[4].get("failedNumber", "")
+      and any("403" in a["text"] and a.get("sticky") for a in s["alerts"]))
 
 check("911 blocked", "error" in call("/api/makecall", {"n": 4, "number": "911", "device": "handset"}))
 check("international blocked", "error" in call("/api/makecall", {"n": 4, "number": "011441234567890", "device": "handset"}))

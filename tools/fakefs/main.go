@@ -230,6 +230,17 @@ func bgapi(c *conn, cmd, job string) {
 			reply("-ERR USER_BUSY")
 			return
 		}
+		if strings.HasSuffix(num, "0403") {
+			// Like real FreeSWITCH: the channel's hangup (with the provider's SIP answer) comes before the job result.
+			time.Sleep(500 * time.Millisecond)
+			chanEvent("CHANNEL_HANGUP_COMPLETE", u, map[string]string{"Hangup-Cause": "CALL_REJECTED",
+				"variable_sip_hangup_disposition": "recv_refuse", "variable_sip_term_status": "403", "variable_sip_term_phrase": "Forbidden"})
+			mu.Lock()
+			delete(calls, u)
+			mu.Unlock()
+			reply("-ERR CALL_REJECTED")
+			return
+		}
 		time.Sleep(2 * time.Second)
 		chanEvent("CHANNEL_ANSWER", u, nil)
 		reply("+OK " + u)

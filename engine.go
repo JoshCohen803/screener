@@ -50,16 +50,20 @@ type Line struct {
 	Direction    string `json:"direction"`
 	StateSince   int64  `json:"stateSince"`
 	CallStart    int64  `json:"callStart"`
-	Calls        int    `json:"calls"` // earlier incoming calls from this number (call history)
-	Flag         string `json:"flag"`  // from the directory: Regular, Prize winner, Alert, Banned
-	Note         string `json:"note"`  // from the directory
-	Queue        int    `json:"queue"` // place in the Next caller order (0 = not in it)
+	Calls        int    `json:"calls"`            // earlier incoming calls from this number (call history)
+	Flag         string `json:"flag"`             // from the directory: Regular, Prize winner, Alert, Banned
+	Note         string `json:"note"`             // from the directory
+	Queue        int    `json:"queue"`            // place in the Next caller order (0 = not in it)
+	Failed       string `json:"failed,omitempty"` // why the last outgoing call on this line did not connect
+	FailedNumber string `json:"failedNumber,omitempty"`
+	FailedAt     int64  `json:"failedAt,omitempty"`
 
 	uuid         string
 	target       string // device to use when an outgoing call is answered
 	ringOrder    int64
 	callerIDName string
 	answered     bool
+	dropping     bool // Drop call was used, so a hangup while dialing is not a failure
 }
 
 type DeviceView struct {
@@ -80,8 +84,9 @@ type ProviderView struct {
 }
 
 type Alert struct {
-	ID   int64  `json:"id"`
-	Text string `json:"text"`
+	ID     int64  `json:"id"`
+	Text   string `json:"text"`
+	Sticky bool   `json:"sticky,omitempty"`
 }
 
 type Snapshot struct {
@@ -290,9 +295,14 @@ func (e *Engine) recovered(format string, a ...any) {
 	e.alert("%s", msg)
 }
 
-func (e *Engine) alert(format string, a ...any) {
+func (e *Engine) alert(format string, a ...any) { e.addAlert(false, format, a...) }
+
+// alertSticky is an alert that stays on screen until someone closes it.
+func (e *Engine) alertSticky(format string, a ...any) { e.addAlert(true, format, a...) }
+
+func (e *Engine) addAlert(sticky bool, format string, a ...any) {
 	e.alertSeq++
-	e.alerts = append(e.alerts, Alert{ID: e.alertSeq, Text: fmt.Sprintf(format, a...)})
+	e.alerts = append(e.alerts, Alert{ID: e.alertSeq, Text: fmt.Sprintf(format, a...), Sticky: sticky})
 	if len(e.alerts) > 10 {
 		e.alerts = e.alerts[len(e.alerts)-10:]
 	}
@@ -543,6 +553,7 @@ func (e *Engine) Drop(n int, who string) error {
 			return fmt.Errorf("Line %d has no call.", n)
 		}
 		e.log.User("%s dropped line %d (%s)", who, l.N, l.Number)
+		l.dropping = true
 		if _, err := e.api("uuid_kill " + l.uuid + " NORMAL_CLEARING"); err != nil {
 			// The call is already gone in the engine; free the line.
 			e.log.Call("Line %d: drop found no call in the phone engine (%v); line cleared", l.N, err)
@@ -671,13 +682,89 @@ func (e *Engine) MakeCall(n int, number, dev, who string) error {
 			}
 			if x := e.lineByUUID(u); x != nil && x.State == StDialing {
 				reason := strings.TrimSpace(strings.TrimPrefix(body, "-ERR"))
-				e.log.Call("Line %d: call to %s did not connect (%s)", x.N, x.Number, reason)
-				e.alert("Line %d: call to %s did not connect (%s).", x.N, x.Number, friendlyCause(reason))
-				e.finishCall(x, "not answered")
+				e.outboundFailed(x, reason, "", "")
 			}
 		}
 		return nil
 	})
+}
+
+// outboundFailed ends an outgoing call that never connected and tells everyone why:
+// a message that stays on screen until closed, and a note on the line itself.
+func (e *Engine) outboundFailed(l *Line, cause, sipCode, sipPhrase string) {
+	why := failReason(cause, sipCode, sipPhrase)
+	num := l.Number
+	e.log.Call("Line %d: call to %s did not connect: %s [%s]", l.N, num, why, cause)
+	e.alertSticky("Line %d: call to %s could not be completed. %s", l.N, num, why)
+	short := "call failed: " + friendlyCause(cause) // the call history keeps 40 characters
+	if sipCode != "" {
+		short = "call failed: SIP " + sipCode
+	}
+	e.finishCall(l, short)
+	l.Failed, l.FailedNumber, l.FailedAt = why, num, nowMs()
+}
+
+// failReason turns the phone engine's hangup cause and the SIP provider's answer into plain words.
+func failReason(cause, code, phrase string) string {
+	var why string
+	switch code {
+	case "400":
+		why = "The SIP provider didn't understand the call request."
+	case "401", "407":
+		why = "The SIP provider wouldn't accept the login. Check the username and password in Tools > Admin > SIP Account."
+	case "402":
+		why = "The SIP provider says payment is required. Check the account balance."
+	case "403":
+		why = "The SIP provider refused the call. The account may not be allowed to call out, the caller ID may not be accepted, or the balance may be low."
+	case "404", "604":
+		why = "The number was not found. Check the number and try again."
+	case "405", "501":
+		why = "The SIP provider doesn't allow this kind of call."
+	case "408":
+		why = "The SIP provider didn't answer in time."
+	case "410":
+		why = "That number is no longer in service."
+	case "480":
+		why = "The number isn't available right now."
+	case "484", "485":
+		why = "The number is incomplete or in the wrong format."
+	case "486", "600":
+		why = "The line is busy."
+	case "487":
+		why = "No answer."
+	case "488", "606":
+		why = "The call couldn't agree on an audio format with the SIP provider."
+	case "500", "502", "504":
+		why = "The SIP provider had a problem connecting the call."
+	case "503":
+		why = "The SIP provider is unavailable or the account is out of call paths."
+	case "603":
+		why = "The call was declined."
+	}
+	if why == "" {
+		switch c := friendlyCause(cause); c {
+		case "":
+			why = "The call ended before it was answered."
+		case "normal clearing":
+			why = "The other end hung up before answering."
+		case "busy":
+			why = "The line is busy."
+		case "number not in service":
+			why = "That number is not in service."
+		case "rejected":
+			why = "The call was rejected."
+		default:
+			why = strings.ToUpper(c[:1]) + c[1:] + "."
+		}
+	}
+	if code != "" {
+		why += " (SIP " + code
+		if phrase != "" {
+			why += " " + phrase
+		}
+		why += ")"
+	}
+	return why
 }
 
 func friendlyCause(c string) string {
@@ -694,6 +781,16 @@ func friendlyCause(c string) string {
 		return "cancelled"
 	case strings.Contains(c, "GATEWAY_DOWN"), strings.Contains(c, "NETWORK_OUT_OF_ORDER"), strings.Contains(c, "DESTINATION_OUT_OF_ORDER"):
 		return "the SIP provider could not be reached"
+	case strings.Contains(c, "RECOVERY_ON_TIMER_EXPIRE"):
+		return "the SIP provider didn't answer in time"
+	case strings.Contains(c, "INCOMPATIBLE_DESTINATION"), strings.Contains(c, "BEARERCAPABILITY"):
+		return "the call couldn't agree on an audio format with the SIP provider"
+	case strings.Contains(c, "NO_ROUTE_DESTINATION"):
+		return "the SIP provider has no route to that number"
+	case strings.Contains(c, "SERVICE_UNAVAILABLE"), strings.Contains(c, "NORMAL_TEMPORARY_FAILURE"), strings.Contains(c, "SWITCH_CONGESTION"):
+		return "the SIP provider is unavailable right now"
+	case strings.Contains(c, "OUTGOING_CALL_BARRED"):
+		return "the SIP provider doesn't allow outgoing calls on this account"
 	}
 	return strings.ToLower(strings.ReplaceAll(c, "_", " "))
 }
@@ -1087,6 +1184,16 @@ func (e *Engine) onHangup(ev Event) {
 		return
 	}
 	if l := e.lineByUUID(u); l != nil {
+		disp := ev["variable_sip_hangup_disposition"]
+		weEnded := cause == "NORMAL_CLEARING" && (disp == "send_bye" || disp == "send_cancel" || disp == "send_refuse")
+		if l.State == StDialing && !l.dropping && !weEnded {
+			code, phrase := ev["variable_sip_term_status"], ev["variable_sip_term_phrase"]
+			if code == "" {
+				code = strings.TrimPrefix(ev["variable_proto_specific_hangup_cause"], "sip:")
+			}
+			e.outboundFailed(l, cause, code, phrase)
+			return
+		}
 		who := "caller hung up"
 		if ev["variable_sip_hangup_disposition"] == "send_bye" || ev["variable_sip_hangup_disposition"] == "send_cancel" || ev["variable_sip_hangup_disposition"] == "send_refuse" {
 			who = "dropped here"
