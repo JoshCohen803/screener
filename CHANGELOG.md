@@ -22,6 +22,10 @@ Installers and update packages are on the [Releases](../../releases) page.
 - Docking keeps working even when the browser hands the Screener window to another of its own
   processes when it opens.
 
+**Faster**
+- **Screens are lighter.** Screener only sends and redraws what changed, so it uses less of the
+  PC's power, most of all with several screens open.
+
 ## 0.3.5 (2026-12-19)
 
 **Fixed**
