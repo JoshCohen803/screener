@@ -39,6 +39,7 @@ var (
 	pMsgWaitForMultipleObjects = user32.NewProc("MsgWaitForMultipleObjects")
 	pEnumWindows               = user32.NewProc("EnumWindows")
 	pGetWindowThreadProcessId  = user32.NewProc("GetWindowThreadProcessId")
+	pGetWindowTextW            = user32.NewProc("GetWindowTextW")
 	pIsWindowVisible           = user32.NewProc("IsWindowVisible")
 	pIsWindow                  = user32.NewProc("IsWindow")
 	pIsIconic                  = user32.NewProc("IsIconic")
@@ -132,6 +133,7 @@ type windowKeeper struct {
 	pid    uint32
 	port   int
 	proc   windows.Handle // the browser process, to notice when it ends
+	byName bool           // the browser handed the window to another of its processes: find it by title
 	win    uintptr        // the Screener browser window
 	bar    uintptr        // our app bar window (only while docked)
 	cbMsg  uint32
@@ -205,6 +207,7 @@ func runWindowKeeper(pid, port int) {
 func (k *windowKeeper) loop() {
 	defer k.undock(false)
 	started := time.Now()
+	lost := started
 	nextPoll := time.Time{}
 	for {
 		// Pump our window messages for up to 250 ms.
@@ -223,21 +226,33 @@ func (k *windowKeeper) loop() {
 		}
 		nextPoll = time.Now().Add(500 * time.Millisecond)
 
-		// The browser has closed: done.
-		if ev, _ := windows.WaitForSingleObject(k.proc, 0); ev == windows.WAIT_OBJECT_0 {
-			return
+		// The browser process we started has ended. Sometimes the browser passes the window to
+		// another of its own processes and exits, so look for the Screener window by its title
+		// from then on, and stop only once no Screener window is left.
+		if !k.byName {
+			if ev, _ := windows.WaitForSingleObject(k.proc, 0); ev == windows.WAIT_OBJECT_0 {
+				k.byName, k.win, lost = true, 0, time.Now()
+			}
 		}
 		if k.win == 0 || !isWindow(k.win) {
-			k.win = findMainWindow(k.pid)
+			if k.byName {
+				k.win = findWindowByTitle(appTitle)
+			} else {
+				k.win = findMainWindow(k.pid)
+			}
 			if k.win == 0 {
 				if k.bar != 0 {
 					k.undock(false)
+				}
+				if k.byName && time.Since(lost) > 15*time.Second {
+					return // the Screener window has closed
 				}
 				if time.Since(started) > 2*time.Minute {
 					return // never found a window
 				}
 				continue
 			}
+			lost = time.Now()
 		}
 		var st struct {
 			Dock   string `json:"dock"`
@@ -266,16 +281,23 @@ func isWindow(h uintptr) bool { r, _, _ := pIsWindow.Call(h); return r != 0 }
 // findMainWindow finds the browser's visible top-level app window.
 // (One callback for the whole run: Windows callbacks made with NewCallback are never freed.)
 var (
-	findPID  uint32
-	findBest int32
-	findHit  uintptr
-	findCB   uintptr
+	findPID   uint32
+	findTitle string
+	findBest  int32
+	findHit   uintptr
+	findCB    uintptr
 )
 
 func findEach(h uintptr, _ uintptr) uintptr {
 	var p uint32
 	pGetWindowThreadProcessId.Call(h, uintptr(unsafe.Pointer(&p)))
-	if p != findPID {
+	if findTitle != "" {
+		t := make([]uint16, 128)
+		n, _, _ := pGetWindowTextW.Call(h, uintptr(unsafe.Pointer(&t[0])), 128)
+		if windows.UTF16ToString(t[:n]) != findTitle {
+			return 1
+		}
+	} else if p != findPID {
 		return 1
 	}
 	if v, _, _ := pIsWindowVisible.Call(h); v == 0 {
@@ -301,8 +323,19 @@ func findMainWindow(pid uint32) uintptr {
 	if findCB == 0 {
 		findCB = syscall.NewCallback(findEach)
 	}
-	findPID, findBest, findHit = pid, 0, 0
+	findPID, findTitle, findBest, findHit = pid, "", 0, 0
 	pEnumWindows.Call(findCB, 0)
+	return findHit
+}
+
+// findWindowByTitle finds the largest visible browser app window with exactly this title.
+func findWindowByTitle(title string) uintptr {
+	if findCB == 0 {
+		findCB = syscall.NewCallback(findEach)
+	}
+	findPID, findTitle, findBest, findHit = 0, title, 0, 0
+	pEnumWindows.Call(findCB, 0)
+	findTitle = ""
 	return findHit
 }
 

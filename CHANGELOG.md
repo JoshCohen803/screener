@@ -3,6 +3,17 @@
 What's different in each version of Screener, newest first.
 Installers and update packages are on the [Releases](../../releases) page.
 
+## 0.3.6 (2026-12-19)
+
+**Fixed**
+- **The dock arrow always shows on the Screener PC.** Before, the arrow at the top right was
+  hidden unless the window had been opened from the Screener desktop shortcut, with no
+  explanation. Now it always shows there. If docking can't work in that window, the arrow is
+  dimmed, and clicking it says how to fix it: close every Screener window, then open Screener
+  from the desktop shortcut.
+- Docking keeps working even when the browser hands the Screener window to another of its own
+  processes when it opens.
+
 ## 0.3.5 (2026-12-19)
 
 **Fixed**
