@@ -7,6 +7,7 @@ browser screen on port 8080, and uses a bundled copy of the FreeSWITCH phone eng
 ## What's new
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
+See [ROADMAP.md](ROADMAP.md) for what's planned.
 
 ## Install
 
